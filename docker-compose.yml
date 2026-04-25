@@ -1,0 +1,115 @@
+version: "3.9"
+
+# =============================================================================
+# VibeMacros — Docker Compose (V1)
+# Self-hosted nutrition & body composition tracker
+# Stack: Next.js · PocketBase · Cloudflare Tunnel
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # PocketBase — Backend, Auth, and Database
+  # ---------------------------------------------------------------------------
+  pocketbase:
+    image: ghcr.io/muchobien/pocketbase:latest
+    container_name: vibemacros_pocketbase
+    restart: unless-stopped
+    volumes:
+      - pocketbase_data:/pb/pb_data
+      - ./pocketbase/pb_migrations:/pb/pb_migrations
+    ports:
+      - "127.0.0.1:8090:8090"   # Localhost only — Cloudflare Tunnel handles external
+    environment:
+      - PB_ENCRYPTION_KEY=${PB_ENCRYPTION_KEY}
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8090/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - vibemacros_net
+
+  # ---------------------------------------------------------------------------
+  # Next.js Frontend — PWA
+  # ---------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - NEXT_PUBLIC_POCKETBASE_URL=${NEXT_PUBLIC_POCKETBASE_URL}
+    container_name: vibemacros_frontend
+    restart: unless-stopped
+    depends_on:
+      pocketbase:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"   # Localhost only — Cloudflare Tunnel handles external
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_POCKETBASE_URL=${NEXT_PUBLIC_POCKETBASE_URL}
+      - NEXT_PUBLIC_APP_VERSION=1.0.0
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      - vibemacros_net
+
+  # ---------------------------------------------------------------------------
+  # Cloudflare Tunnel — Secure external access (zero cost)
+  # ---------------------------------------------------------------------------
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: vibemacros_tunnel
+    restart: unless-stopped
+    command: tunnel --config /etc/cloudflared/config.yml run
+    depends_on:
+      frontend:
+        condition: service_healthy
+    volumes:
+      - ./cloudflare/config.yml:/etc/cloudflared/config.yml:ro
+      - ./cloudflare/credentials.json:/etc/cloudflared/credentials.json:ro
+    networks:
+      - vibemacros_net
+
+  # ---------------------------------------------------------------------------
+  # Backup Service — Daily automated backup of PocketBase data
+  # ---------------------------------------------------------------------------
+  backup:
+    image: alpine:latest
+    container_name: vibemacros_backup
+    restart: unless-stopped
+    volumes:
+      - pocketbase_data:/pb_data:ro
+      - ./backups:/backups
+      - ./scripts/backup.sh:/backup.sh:ro
+    entrypoint: ["/bin/sh", "-c", "chmod +x /backup.sh && crond -f -l 8"]
+    environment:
+      - BACKUP_RETAIN_DAYS=${BACKUP_RETAIN_DAYS:-14}
+    networks:
+      - vibemacros_net
+
+# =============================================================================
+# Volumes
+# =============================================================================
+volumes:
+  pocketbase_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/pocketbase
+
+# =============================================================================
+# Networks
+# =============================================================================
+networks:
+  vibemacros_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16

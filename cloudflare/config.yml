@@ -1,0 +1,70 @@
+# =============================================================================
+# VibeMacros — Cloudflare Tunnel Configuration
+# =============================================================================
+#
+# SETUP INSTRUCTIONS (one-time, free):
+#
+# 1. Install cloudflared on your laptop:
+#    macOS:   brew install cloudflare/cloudflare/cloudflared
+#    Linux:   sudo apt install cloudflared
+#    Windows: winget install Cloudflare.cloudflared
+#
+# 2. Authenticate with Cloudflare (opens browser):
+#    cloudflared tunnel login
+#
+# 3. Create the tunnel:
+#    cloudflared tunnel create vibemacros
+#    Note the Tunnel ID printed (e.g. abc123-def456-...)
+#    A credentials file is saved to ~/.cloudflared/<TUNNEL_ID>.json
+#
+# 4. Copy credentials file into this project:
+#    macOS/Linux: cp ~/.cloudflared/<TUNNEL_ID>.json ./cloudflare/credentials.json
+#    Windows:     Copy-Item "$env:USERPROFILE\.cloudflared\<TUNNEL_ID>.json" ".\cloudflare\credentials.json"
+#
+# 5. Add a DNS CNAME record (free, via Cloudflare dashboard or CLI):
+#    cloudflared tunnel route dns vibemacros vibemacros.yourdomain.com
+#    Requires your domain to be on Cloudflare nameservers (free plan works)
+#    If you don't have a domain, use trycloudflare.com (see note below)
+#
+# 6. Update tunnel-id below with your actual Tunnel ID
+#
+# FREE TIER LIMITS:
+# - Bandwidth: Unlimited for personal use
+# - Connections: Up to 100 concurrent free
+# - SLA: None (best-effort, extremely reliable in practice)
+# - Requirement: Your laptop must be running for external access
+#
+# ZERO-DOMAIN OPTION (trycloudflare.com):
+# If you don't have a domain, run: cloudflared tunnel --url http://localhost:3000
+# This gives a random URL like https://random-words.trycloudflare.com
+# Note: URL changes every restart — not suitable for saved PWA shortcuts.
+# A custom domain (~7/yr via Cloudflare Registrar) is strongly recommended.
+#
+# =============================================================================
+
+tunnel: REPLACE_WITH_YOUR_TUNNEL_ID
+credentials-file: /etc/cloudflared/credentials.json
+
+# Logging
+loglevel: info
+transport-loglevel: warn
+
+ingress:
+  # --- Main App (Next.js PWA) ---
+  - hostname: vibemacros.yourdomain.com
+    service: http://frontend:3000
+    originRequest:
+      connectTimeout: 30s
+      noTLSVerify: false
+
+  # --- PocketBase Admin (OPTIONAL — remove in production for security) ---
+  # Only expose the admin UI on a separate subdomain if needed for maintenance.
+  # Access: https://pb-admin.yourdomain.com/_/
+  # SECURITY: Comment this block out once initial setup is complete.
+  - hostname: pb-admin.yourdomain.com
+    service: http://pocketbase:8090
+    originRequest:
+      connectTimeout: 10s
+
+  # --- Catch-all (required by cloudflared) ---
+  - service: http_status:404
