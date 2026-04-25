@@ -16,11 +16,34 @@ This is a **personal health application** — precision, correctness, and privac
 
 ## Current Version
 
-| Version | Status | Focus |
-|---------|--------|-------|
-| V1 | 🟢 Active | Core logging, EMA weight trend, phase management, partner dashboard |
-| V2 | 🔵 Planned | Barcode scan, photo vault, dynamic TDEE, Wilks/FFMI test suites |
-| V3 | 🔵 Planned | Claude Vision photo-to-macro, Apple/Samsung Health integration |
+| Version | Status | Focus | Runnable |
+|---------|--------|-------|----------|
+| V1 | 🟢 Active | Core logging, EMA weight trend, phase management, partner dashboard | Partially — see Build Status table above |
+| V2 | 🔵 Planned | Barcode scan, photo vault, dynamic TDEE, Wilks/FFMI test suites | No |
+| V3 | 🔵 Planned | Claude Vision photo-to-macro, Apple/Samsung Health integration | No |
+
+---
+
+## Build Status & Testability
+
+This section tracks what is actually runnable at each milestone.
+Update this section at the end of every Claude Code session.
+
+| Milestone | Tag | What is runnable | Phone-testable? |
+|-----------|-----|-----------------|-----------------|
+| Foundation | v1.0.0-foundation | Math library + test suite only (`npm test`) | No |
+| Dashboard | v1.0.0-dashboard | Full PWA: login, dashboard, training toggle, macro tap-toggle, trend weight | Yes — after Docker + Cloudflare setup |
+| Logging | v1.0.0-logging | + Meal logging, weight logging, cycle Day 1 toggle | Yes |
+| Phases | v1.0.0-phases | + Phase open/close/archive, partner dashboard | Yes |
+
+**You cannot test on your phone until v1.0.0-dashboard is complete and
+docker compose up --build succeeds without errors.**
+
+The Cloudflare tunnel config exists at cloudflare/config.yml but the tunnel
+will not connect until:
+1. The frontend container is running and healthy (docker compose up)
+2. The one-time cloudflared CLI setup has been completed (see getting-started.md Step 6)
+3. Your domain's DNS CNAME record points to the tunnel
 
 ---
 

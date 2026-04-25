@@ -306,6 +306,17 @@ export default function DashboardPage() {
         </Link>
       </div>
 
+      {/* ── PARTNER LINK ── */}
+      <div className="text-center mb-6">
+        <Link
+          href="/partner"
+          style={{ color: 'var(--text-muted)' }}
+          className="text-sm"
+        >
+          👥 Partner Dashboard
+        </Link>
+      </div>
+
       {/* ── TODAY'S LOGS ── */}
       <section>
         <h2

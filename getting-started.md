@@ -5,6 +5,30 @@
 
 ---
 
+## Before You Begin — Is The App Ready To Run?
+
+**Check this before attempting any setup.**
+
+The app can only be run once the Next.js frontend has been scaffolded and built.
+The infrastructure files (Docker Compose, Cloudflare config, migrations) are in place,
+but the frontend pages and components must be generated first via Claude Code.
+
+Check your current state:
+
+```bash
+# Does the frontend have a package.json and runnable pages?
+ls frontend/package.json
+ls frontend/src/app/dashboard/page.tsx
+```
+
+If either file is missing, the frontend is not ready.
+Complete the Claude Code dashboard session first, then return here.
+
+**Milestone required before this guide applies: v1.0.0-dashboard**
+Check with: `git tag` — you should see v1.0.0-dashboard in the list.
+
+---
+
 ## Prerequisites
 
 Install these on your laptop before starting:
@@ -58,6 +82,11 @@ mkdir -p data/pocketbase backups
 ---
 
 ## Step 3 — First Launch (Local, No Tunnel)
+
+> ⚠️ PREREQUISITE: Before running docker compose, confirm the frontend is
+> built by running `cd frontend && npm run build` successfully. If this
+> fails or the directory has no package.json, stop and complete the
+> Claude Code dashboard session first.
 
 Start the stack without the Cloudflare tunnel to verify everything works locally:
 
@@ -199,6 +228,11 @@ Test on your phone by visiting `https://vibemacros.yourdomain.com`
 ---
 
 ## Step 8 — Install as PWA
+
+> ⚠️ The PWA can only be installed once the Cloudflare tunnel is connected
+> and returning a valid response. Visit your tunnel URL in the phone browser
+> first — if it shows a connection error or 404, the tunnel is not yet active.
+> Check `docker logs vibemacros_tunnel` on your laptop before attempting install.
 
 **iPhone (Safari):**
 1. Open `https://vibemacros.yourdomain.com` in Safari

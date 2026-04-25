@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next'
+import Script from 'next/script'
 import { AuthProvider } from '@/hooks/useAuth'
 import './globals.css'
 
@@ -36,6 +37,13 @@ export default function RootLayout({
         }}
       >
         <AuthProvider>{children}</AuthProvider>
+        <Script
+          id="sw-register"
+          strategy="afterInteractive"
+          dangerouslySetInnerHTML={{
+            __html: `if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js'); }`,
+          }}
+        />
       </body>
     </html>
   )
