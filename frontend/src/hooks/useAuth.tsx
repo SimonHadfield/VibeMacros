@@ -1,0 +1,78 @@
+'use client'
+
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from 'react'
+import { useRouter } from 'next/navigation'
+import { pb } from '@/lib/pocketbase'
+import { injectTheme } from '@/lib/theme'
+import type { UserProfile } from '@/lib/pocketbase'
+
+interface AuthState {
+  user: UserProfile | null
+  isLoading: boolean
+  login: (email: string, password: string) => Promise<void>
+  logout: () => void
+}
+
+const AuthContext = createContext<AuthState | null>(null)
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<UserProfile | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const router = useRouter()
+
+  useEffect(() => {
+    // Restore session from PocketBase's persisted authStore (localStorage)
+    if (pb.authStore.isValid && pb.authStore.model) {
+      const profile = pb.authStore.model as unknown as UserProfile
+      setUser(profile)
+      injectTheme(profile.accent_theme)
+    }
+    setIsLoading(false)
+
+    const unsubscribe = pb.authStore.onChange((_token, model) => {
+      if (model) {
+        const profile = model as unknown as UserProfile
+        setUser(profile)
+        injectTheme(profile.accent_theme)
+      } else {
+        setUser(null)
+      }
+    })
+
+    return () => {
+      unsubscribe()
+    }
+  }, [])
+
+  const login = async (email: string, password: string): Promise<void> => {
+    const authData = await pb.collection('users').authWithPassword(email, password)
+    const profile = authData.record as unknown as UserProfile
+    setUser(profile)
+    injectTheme(profile.accent_theme)
+    router.push('/dashboard')
+  }
+
+  const logout = (): void => {
+    pb.authStore.clear()
+    setUser(null)
+    router.push('/login')
+  }
+
+  return (
+    <AuthContext.Provider value={{ user, isLoading, login, logout }}>
+      {children}
+    </AuthContext.Provider>
+  )
+}
+
+export function useAuth(): AuthState {
+  const ctx = useContext(AuthContext)
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider')
+  return ctx
+}

@@ -1,0 +1,42 @@
+import type { Metadata, Viewport } from 'next'
+import { AuthProvider } from '@/hooks/useAuth'
+import './globals.css'
+
+export const metadata: Metadata = {
+  title: 'VibeMacros',
+  description: 'Privacy-first nutrition and body composition tracker',
+  manifest: '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'VibeMacros',
+  },
+}
+
+export const viewport: Viewport = {
+  themeColor: '#0A0A0A',
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+}
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  return (
+    <html lang="en">
+      <body
+        style={{
+          backgroundColor: 'var(--bg-primary)',
+          color: 'var(--text-primary)',
+          minHeight: '100vh',
+          margin: 0,
+        }}
+      >
+        <AuthProvider>{children}</AuthProvider>
+      </body>
+    </html>
+  )
+}

@@ -64,7 +64,7 @@ export function calcMacroProgress(
   target: MacroTargets,
   logs: Array<{ calories: number; protein_g: number; carbs_g?: number | null; fat_g?: number | null }>
 ): MacroProgress {
-  const consumed: MacroTotals = logs.reduce(
+  const consumed: MacroTotals = logs.reduce<MacroTotals>(
     (acc, log) => ({
       calories: acc.calories + (log.calories ?? 0),
       protein_g: acc.protein_g + (log.protein_g ?? 0),
@@ -90,10 +90,10 @@ export function calcMacroProgress(
     consumed,
     remaining,
     pct_calories: target.calories > 0
-      ? Math.round((consumed.calories / target.calories) * 100)
+      ? (consumed.calories / target.calories) * 100
       : 0,
     pct_protein: target.protein_g > 0
-      ? Math.round((consumed.protein_g / target.protein_g) * 100)
+      ? (consumed.protein_g / target.protein_g) * 100
       : 0,
   };
 }

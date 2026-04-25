@@ -1,0 +1,100 @@
+'use client'
+
+import { useState, useEffect, useCallback } from 'react'
+import { pb } from '@/lib/pocketbase'
+import type { Phase, TrainingDay } from '@/lib/pocketbase'
+import { useAuth } from './useAuth'
+
+interface UsePhaseResult {
+  activePhase: Phase | null
+  isLoading: boolean
+  error: string | null
+  isTrainingDay: boolean
+  toggleTrainingDay: () => Promise<void>
+}
+
+function todayDateString(): string {
+  const d = new Date()
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+export function usePhase(): UsePhaseResult {
+  const { user } = useAuth()
+  const [activePhase, setActivePhase] = useState<Phase | null>(null)
+  const [trainingDay, setTrainingDay] = useState<TrainingDay | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  const today = todayDateString()
+
+  useEffect(() => {
+    if (!user) {
+      setIsLoading(false)
+      return
+    }
+
+    let cancelled = false
+
+    const fetchData = async () => {
+      try {
+        setIsLoading(true)
+        setError(null)
+
+        const phases = await pb.collection('phases').getList(1, 1, {
+          filter: `user = "${user.id}" && status = "active"`,
+          sort: '-created',
+        })
+        if (!cancelled) setActivePhase((phases.items[0] as Phase) ?? null)
+
+        try {
+          const td = await pb.collection('training_days').getFirstListItem(
+            `user = "${user.id}" && date >= "${today} 00:00:00" && date <= "${today} 23:59:59"`
+          )
+          if (!cancelled) setTrainingDay(td as TrainingDay)
+        } catch {
+          // No training_day record for today yet — default to training
+          if (!cancelled) setTrainingDay(null)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to load phase data')
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false)
+      }
+    }
+
+    fetchData()
+    return () => {
+      cancelled = true
+    }
+  }, [user, today])
+
+  const toggleTrainingDay = useCallback(async (): Promise<void> => {
+    if (!user) return
+
+    const newIsTraining = !(trainingDay?.is_training ?? true)
+
+    if (trainingDay) {
+      const updated = await pb.collection('training_days').update(trainingDay.id, {
+        is_training: newIsTraining,
+      })
+      setTrainingDay(updated as TrainingDay)
+    } else {
+      const created = await pb.collection('training_days').create({
+        user: user.id,
+        date: today,
+        is_training: newIsTraining,
+        ...(activePhase ? { phase: activePhase.id } : {}),
+      })
+      setTrainingDay(created as TrainingDay)
+    }
+  }, [user, trainingDay, activePhase, today])
+
+  const isTrainingDay = trainingDay?.is_training ?? true
+
+  return { activePhase, isLoading, error, isTrainingDay, toggleTrainingDay }
+}
