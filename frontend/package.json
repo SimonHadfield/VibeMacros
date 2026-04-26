@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "type-check": "tsc --noEmit"
+    "type-check": "tsc --noEmit",
+    "preview:lan": "next dev -H 0.0.0.0 -p 3000"
   },
   "dependencies": {
     "framer-motion": "^11.0.0",

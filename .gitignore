@@ -8,6 +8,11 @@
 .env.production
 cloudflare/credentials.json
 
+# PocketBase local binary
+pocketbase.exe
+pocketbase
+frontend/.env.local
+
 # PocketBase data — stored locally, backed up via backup.sh
 data/
 backups/

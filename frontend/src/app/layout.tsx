@@ -37,13 +37,16 @@ export default function RootLayout({
         }}
       >
         <AuthProvider>{children}</AuthProvider>
-        <Script
-          id="sw-register"
-          strategy="afterInteractive"
-          dangerouslySetInnerHTML={{
-            __html: `if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js'); }`,
-          }}
-        />
+        <Script id="sw-register" strategy="afterInteractive">
+          {`
+            if ('serviceWorker' in navigator) {
+              window.addEventListener('load', function() {
+                navigator.serviceWorker.register('/sw.js')
+                  .catch(function(err) { console.warn('SW registration failed:', err); });
+              });
+            }
+          `}
+        </Script>
       </body>
     </html>
   )
