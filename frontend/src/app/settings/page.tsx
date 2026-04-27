@@ -1,0 +1,338 @@
+'use client'
+
+import { useState, useEffect } from 'react'
+import { useRouter } from 'next/navigation'
+import { useAuth } from '@/hooks/useAuth'
+import { useWeightTrend } from '@/hooks/useWeightTrend'
+import { pb } from '@/lib/pocketbase'
+import type { AccentTheme } from '@/lib/pocketbase'
+import { injectTheme } from '@/lib/theme'
+import { calcProteinGoal } from '@/lib/macros'
+import type { ProteinGoalMethod } from '@/lib/macros'
+
+// Static hex for theme swatches — must display all 8 colours simultaneously
+// without overriding the current user's --accent CSS variable.
+// Same justified exception as partner/page.tsx.
+const ACCENT_HEX: Record<AccentTheme, string> = {
+  electric_blue: '#3B82F6',
+  soft_violet:   '#A78BFA',
+  coral:         '#F97316',
+  infrared:      '#EF4444',
+  matrix:        '#22C55E',
+  coral_burn:    '#F97316',
+  arctic:        '#67E8F9',
+  gunmetal:      '#9CA3AF',
+}
+
+const ACCENT_LABELS: Record<AccentTheme, string> = {
+  electric_blue: 'Blue',
+  soft_violet:   'Violet',
+  coral:         'Coral',
+  infrared:      'Red',
+  matrix:        'Green',
+  coral_burn:    'Burn',
+  arctic:        'Arctic',
+  gunmetal:      'Steel',
+}
+
+const ACCENT_THEMES = Object.keys(ACCENT_HEX) as AccentTheme[]
+
+const PROTEIN_METHOD_LABELS: Record<ProteinGoalMethod, string> = {
+  g_per_kg:    'g / kg',
+  g_per_lb:    'g / lb',
+  fixed_grams: 'Fixed g',
+}
+
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+
+export default function SettingsPage() {
+  const router = useRouter()
+  const { user, isLoading: authLoading, logout } = useAuth()
+  const { latestTrend } = useWeightTrend()
+
+  const [displayName,   setDisplayName]   = useState('')
+  const [accentTheme,   setAccentTheme]   = useState<AccentTheme>('electric_blue')
+  const [proteinMethod, setProteinMethod] = useState<ProteinGoalMethod>('g_per_kg')
+  const [proteinValue,  setProteinValue]  = useState('2.2')
+  const [emaSpan,       setEmaSpan]       = useState('7')
+  const [cycleTracking, setCycleTracking] = useState(false)
+  const [isSaving,      setIsSaving]      = useState(false)
+  const [savedMsg,      setSavedMsg]      = useState('')
+
+  useEffect(() => {
+    if (!authLoading && !user) router.push('/login')
+  }, [authLoading, user, router])
+
+  useEffect(() => {
+    if (!user) return
+    setDisplayName(user.display_name ?? '')
+    setAccentTheme(user.accent_theme ?? 'electric_blue')
+    setProteinMethod(user.protein_goal_method ?? 'g_per_kg')
+    setProteinValue(String(user.protein_goal_value ?? 2.2))
+    setEmaSpan(String(user.ema_span_default ?? 7))
+    setCycleTracking(user.cycle_tracking_enabled ?? false)
+  }, [user])
+
+  if (authLoading || !user) {
+    return (
+      <div
+        style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
+        className="flex items-center justify-center"
+      >
+        <div style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse">
+          Loading…
+        </div>
+      </div>
+    )
+  }
+
+  // Live protein goal preview using trend weight if available, else 80 kg fallback
+  const previewWeightKg = latestTrend?.trend_weight_kg ?? 80
+  const parsedValue = parseFloat(proteinValue)
+  const proteinPreview =
+    !isNaN(parsedValue) && parsedValue > 0
+      ? calcProteinGoal(previewWeightKg, proteinMethod, parsedValue)
+      : null
+
+  async function handleSave() {
+    if (!user) return
+    setIsSaving(true)
+    const parsedEma  = parseInt(emaSpan, 10)
+    const parsedProt = parseFloat(proteinValue)
+    await pb.collection('users').update(user.id, {
+      display_name:           displayName.trim() || user.display_name,
+      accent_theme:           accentTheme,
+      protein_goal_method:    proteinMethod,
+      protein_goal_value:     isNaN(parsedProt) ? user.protein_goal_value : parsedProt,
+      ema_span_default:       isNaN(parsedEma)  ? user.ema_span_default   : Math.max(3, Math.min(30, parsedEma)),
+      cycle_tracking_enabled: cycleTracking,
+    })
+    injectTheme(accentTheme)
+    setIsSaving(false)
+    setSavedMsg('Saved')
+    setTimeout(() => setSavedMsg(''), 2000)
+  }
+
+  function handleThemeSelect(theme: AccentTheme) {
+    setAccentTheme(theme)
+    injectTheme(theme)
+  }
+
+  return (
+    <main
+      style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
+      className="max-w-lg mx-auto px-4 py-6 pb-20"
+    >
+      <header className="mb-6">
+        <h1 style={{ color: 'var(--text-primary)' }} className="text-lg font-semibold">
+          Settings
+        </h1>
+      </header>
+
+      {/* ── DISPLAY ── */}
+      <section className="mb-6">
+        <h2
+          style={{ color: 'var(--text-muted)' }}
+          className="text-xs font-semibold uppercase tracking-widest mb-3"
+        >
+          Display
+        </h2>
+        <div
+          style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+          className="rounded-xl overflow-hidden"
+        >
+          <div
+            style={{ borderBottom: '1px solid var(--border)' }}
+            className="flex items-center px-4 py-3 gap-3"
+          >
+            <label style={{ color: 'var(--text-muted)' }} className="text-sm w-16 shrink-0">
+              Name
+            </label>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              style={{ backgroundColor: 'transparent', color: 'var(--text-primary)' }}
+              className="flex-1 text-sm outline-none"
+              placeholder="Display name"
+            />
+          </div>
+
+          <div className="px-4 py-3">
+            <p style={{ color: 'var(--text-muted)' }} className="text-sm mb-3">
+              Accent colour
+            </p>
+            <div className="grid grid-cols-4 gap-2">
+              {ACCENT_THEMES.map((theme) => (
+                <button
+                  key={theme}
+                  onClick={() => handleThemeSelect(theme)}
+                  style={{
+                    backgroundColor: ACCENT_HEX[theme],
+                    outline: accentTheme === theme ? `2px solid ${ACCENT_HEX[theme]}` : 'none',
+                    outlineOffset: '3px',
+                  }}
+                  className="rounded-lg py-2 text-xs font-semibold text-white transition-opacity active:opacity-80"
+                >
+                  {ACCENT_LABELS[theme]}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── PROTEIN GOAL ── */}
+      <section className="mb-6">
+        <h2
+          style={{ color: 'var(--text-muted)' }}
+          className="text-xs font-semibold uppercase tracking-widest mb-3"
+        >
+          Protein Goal
+        </h2>
+        <div
+          style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+          className="rounded-xl overflow-hidden"
+        >
+          {/* Method segmented control */}
+          <div
+            style={{ borderBottom: '1px solid var(--border)' }}
+            className="flex px-4 py-3 gap-2"
+          >
+            {(Object.keys(PROTEIN_METHOD_LABELS) as ProteinGoalMethod[]).map((method) => (
+              <button
+                key={method}
+                onClick={() => setProteinMethod(method)}
+                style={
+                  proteinMethod === method
+                    ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                    : {
+                        backgroundColor: 'var(--bg-secondary)',
+                        color: 'var(--text-muted)',
+                        border: '1px solid var(--border)',
+                      }
+                }
+                className="flex-1 rounded-lg py-1.5 text-xs font-semibold transition-all"
+              >
+                {PROTEIN_METHOD_LABELS[method]}
+              </button>
+            ))}
+          </div>
+
+          {/* Value + live preview */}
+          <div className="flex items-center px-4 py-3 gap-3">
+            <label style={{ color: 'var(--text-muted)' }} className="text-sm shrink-0">
+              {proteinMethod === 'fixed_grams' ? 'Grams' : 'Multiplier'}
+            </label>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              value={proteinValue}
+              onChange={(e) => setProteinValue(e.target.value)}
+              style={{ backgroundColor: 'transparent', color: 'var(--text-primary)' }}
+              className="flex-1 text-sm outline-none text-right"
+            />
+            {proteinPreview !== null && (
+              <span style={{ color: 'var(--accent)' }} className="text-sm font-semibold shrink-0">
+                = {proteinPreview}g P
+              </span>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* ── WEIGHT TRACKING ── */}
+      <section className="mb-6">
+        <h2
+          style={{ color: 'var(--text-muted)' }}
+          className="text-xs font-semibold uppercase tracking-widest mb-3"
+        >
+          Weight Tracking
+        </h2>
+        <div
+          style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+          className="rounded-xl overflow-hidden"
+        >
+          <div
+            style={user.sex === 'female' ? { borderBottom: '1px solid var(--border)' } : {}}
+            className="flex items-center px-4 py-3 gap-3"
+          >
+            <div className="flex-1">
+              <p style={{ color: 'var(--text-primary)' }} className="text-sm">
+                EMA smoothing span
+              </p>
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
+                Days used in weight trend calculation (3–30)
+              </p>
+            </div>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={3}
+              max={30}
+              value={emaSpan}
+              onChange={(e) => setEmaSpan(e.target.value)}
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+              className="w-16 text-center rounded-lg py-1.5 text-sm"
+            />
+          </div>
+
+          {/* Cycle-aware smoothing — female only */}
+          {user.sex === 'female' && (
+            <div className="flex items-center justify-between px-4 py-3">
+              <div>
+                <p style={{ color: 'var(--text-primary)' }} className="text-sm">
+                  Cycle-aware smoothing
+                </p>
+                <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
+                  Increases EMA span for 5 days after Day 1
+                </p>
+              </div>
+              <button
+                onClick={() => setCycleTracking((v) => !v)}
+                style={
+                  cycleTracking
+                    ? { backgroundColor: 'var(--accent)' }
+                    : { backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border)' }
+                }
+                className="relative w-11 h-6 rounded-full transition-all shrink-0 ml-4"
+                aria-label={cycleTracking ? 'Disable cycle tracking' : 'Enable cycle tracking'}
+              >
+                <span
+                  style={{ left: cycleTracking ? '1.25rem' : '0.125rem' }}
+                  className="absolute top-0.5 w-5 h-5 rounded-full transition-all bg-white"
+                />
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* ── SAVE ── */}
+      <button
+        onClick={handleSave}
+        disabled={isSaving}
+        style={{ backgroundColor: 'var(--accent)' }}
+        className="w-full rounded-xl py-3.5 text-sm font-semibold text-white transition-opacity disabled:opacity-50 mb-4"
+      >
+        {isSaving ? 'Saving…' : savedMsg || 'Save Changes'}
+      </button>
+
+      {/* ── SIGN OUT ── */}
+      <button
+        onClick={logout}
+        style={{ color: 'var(--text-muted)', border: '1px solid var(--border)' }}
+        className="w-full rounded-xl py-3.5 text-sm font-medium transition-opacity active:opacity-80"
+      >
+        Sign out
+      </button>
+    </main>
+  )
+}

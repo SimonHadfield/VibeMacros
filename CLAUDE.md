@@ -18,8 +18,8 @@ This is a **personal health application** — precision, correctness, and privac
 
 | Version | Status | Focus | Runnable |
 |---------|--------|-------|----------|
-| V1 | 🟢 Active | Core logging, EMA weight trend, phase management, partner dashboard | Partially — see Build Status table above |
-| V2 | 🔵 Planned | Barcode scan, photo vault, dynamic TDEE, Wilks/FFMI test suites | No |
+| V1 | 🟢 Complete | Core logging, EMA weight trend, phase management, partner dashboard | Yes — see dev-quickstart.md |
+| V2 | 🟠 In Progress | Bottom nav, settings page, meal edit/delete, real-time refresh, barcode scan, photo vault | Yes — see dev-quickstart.md |
 | V3 | 🔵 Planned | Claude Vision photo-to-macro, Apple/Samsung Health integration | No |
 
 ---
@@ -33,11 +33,11 @@ Update this section at the end of every Claude Code session.
 |-----------|-----|-----------------|-----------------|
 | Foundation | v1.0.0-foundation | Math library + test suite only (`npm test`) | No |
 | Dashboard | v1.0.0-dashboard | Full PWA: login, dashboard, training toggle, macro tap-toggle, trend weight | Yes — after Docker + Cloudflare setup |
-| Logging | v1.0.0-logging | + Meal logging, weight logging, cycle Day 1 toggle | Yes |
-| Phases | v1.0.0-phases | + Phase open/close/archive, partner dashboard | Yes |
+| Complete | v1.0.0-complete | + Meal logging, weight logging, phase management, partner dashboard, PWA, dev quickstart | Yes — see dev-quickstart.md |
+| V2-Navigation | v2.0.0-navigation | + Bottom nav, settings page, meal edit/delete, real-time refresh | Yes — see dev-quickstart.md |
 
-**You cannot test on your phone until v1.0.0-dashboard is complete and
-docker compose up --build succeeds without errors.**
+**Latest tagged build is v2.0.0-navigation.** See dev-quickstart.md for local preview
+(no Docker needed) or getting-started.md for full Docker + Cloudflare production setup.
 
 The Cloudflare tunnel config exists at cloudflare/config.yml but the tunnel
 will not connect until:

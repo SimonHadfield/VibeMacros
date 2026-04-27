@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next'
 import Script from 'next/script'
 import { AuthProvider } from '@/hooks/useAuth'
+import { BottomNav } from '@/components/bottom-nav'
 import './globals.css'
 
 export const metadata: Metadata = {
@@ -36,7 +37,10 @@ export default function RootLayout({
           margin: 0,
         }}
       >
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          {children}
+          <BottomNav />
+        </AuthProvider>
         <Script id="sw-register" strategy="afterInteractive">
           {`
             if ('serviceWorker' in navigator) {
