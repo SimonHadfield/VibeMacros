@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { useAuth } from '@/hooks/useAuth'
 
 // ---------------------------------------------------------------------------
 // Icons — simple SVG outlines, 20×20 viewBox
@@ -78,8 +79,10 @@ const TABS: Tab[] = [
 
 export function BottomNav() {
   const pathname = usePathname()
+  const { user, isLoading } = useAuth()
 
   if (pathname === '/login') return null
+  if (!isLoading && !user) return null
 
   return (
     <nav

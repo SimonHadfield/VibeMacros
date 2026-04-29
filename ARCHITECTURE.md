@@ -1,7 +1,7 @@
 # VibeMacros — System Architecture
 
 > Reference document. Update when any architectural decision changes.
-> Version: V1.0.0-complete | Last updated: April 2026
+> Version: V2.0.0-navigation | Last updated: April 2026
 
 ---
 
@@ -50,7 +50,7 @@ In development, PocketBase runs as a native binary and Next.js runs via `npm run
 | Frontend framework | Next.js 14 App Router | PWA support, standalone Docker output, TypeScript first-class |
 | Styling | Tailwind CSS + CSS variables | Utility-first, per-user theme injection at runtime |
 | Animation | Framer Motion | Tap-to-toggle number transitions on macro cards |
-| Backend / DB / Auth | PocketBase | Single binary, SQLite, built-in auth, real-time subscriptions (V2), zero config |
+| Backend / DB / Auth | PocketBase | Single binary, SQLite, built-in auth, real-time subscriptions (in use), zero config |
 | ORM | None — PocketBase SDK direct | No abstraction layer needed; SDK types match our interfaces |
 | External access | Cloudflare Tunnel (free) | Zero cost, zero port-forwarding, HTTPS automatic |
 | Containerisation | Docker Compose | Reproducible, easy to start/stop, bind-mounted data |
@@ -150,16 +150,18 @@ Both layers must hold independently. Neither is sufficient alone.
 frontend/src/
 ├── app/                          Next.js App Router pages
 │   ├── (auth)/login/page.tsx     Login — no auth guard needed
-│   ├── dashboard/page.tsx        Main view — requires auth
+│   ├── dashboard/page.tsx        Main view — requires auth; real-time meal_logs subscription
 │   ├── log/meal/page.tsx         Meal logging — requires auth
 │   ├── log/weight/page.tsx       Weight logging — requires auth
 │   ├── phase/page.tsx            Phase management — requires auth
 │   ├── partner/page.tsx          Partner dashboard — requires auth
-│   ├── layout.tsx                Root layout — AuthProvider + SW registration
+│   ├── settings/page.tsx         Profile, theme, protein goal, EMA span — requires auth
+│   ├── layout.tsx                Root layout — AuthProvider + BottomNav + SW registration
 │   ├── globals.css               CSS variables + Tailwind directives
 │   └── page.tsx                  Root redirect (/ → /dashboard or /login)
 │
 ├── components/
+│   ├── bottom-nav.tsx            Fixed 5-tab navigation bar with safe-area padding
 │   └── macro-card.tsx            Tap-to-toggle calorie/protein card (Framer Motion)
 │
 ├── hooks/
@@ -381,24 +383,23 @@ Tag: `v1.0.0-complete`
 - ✅ PWA (manifest, service worker, install on iOS and Android)
 - ✅ Dev quickstart (local preview without Docker)
 
-**Missing from V1 before production use:**
-- ⚠️  No navigation bar — users navigate via back links and action buttons only
-- ⚠️  No settings page — profile values (protein goal, EMA span, theme) must be set in PocketBase admin
-- ⚠️  No delete/edit for meal logs — logged meals cannot be corrected in-app
-- ⚠️  No real-time data refresh — dashboard does not update if a meal is logged in another tab
-- ⚠️  Meal log date uses server timestamp — not validated against user's timezone
+### V2-Navigation — Navigation & Settings (COMPLETE)
+Tag: `v2.0.0-navigation`
+
+- ✅ Bottom navigation bar (5 tabs, accent highlight, iPhone safe-area padding)
+- ✅ Settings page (display name, theme picker, protein goal, EMA span, cycle toggle, sign out)
+- ✅ Edit/delete meal log entries inline on dashboard (recalculates macros from per-100g values)
+- ✅ Real-time meal log updates (PocketBase `subscribe('*')` with async cleanup)
 
 ### V2 — Intelligence (PLANNED)
 
-- Bottom navigation bar (Dashboard / Log / Phase / Partner / Settings)
-- Settings page (profile editing, protein goal, theme picker, EMA span)
-- Edit/delete meal log entries
+- Trend weight chart (Recharts: caloric intake overlaid on EMA weight)
 - Barcode scanning via Open Food Facts API
 - Photo Vault (weekly check-in photos, local storage)
 - Dynamic True TDEE calculation (rolling 14–21 day window)
 - Wilks score, Sinclair score, expanded FFMI test suite
-- Real-time meal log updates (PocketBase subscribe API)
 - Push notifications for missed weigh-ins
+- Weight history page with full EMA series chart
 
 ### V3 — Coach (PLANNED)
 
@@ -417,8 +418,9 @@ Tag: `v1.0.0-complete`
 | Laptop must be on for external access | App offline if laptop sleeps | Set laptop to never sleep when plugged in |
 | Cloudflare Tunnel free tier — no SLA | Rare downtime possible | Acceptable for personal use |
 | SQLite single-writer | No concurrent write conflicts for 2 users in practice | Non-issue at this scale |
-| No edit/delete for logs | Logged mistakes can't be corrected in app | PocketBase admin as workaround — fix in V2 |
-| No navigation bar | Extra taps to move between sections | Fix in V2 |
 | EMA stored at write time | Recalculating old entries requires a migration | Acceptable trade-off for query speed |
+| Meal log date uses server timestamp | Not validated against user's timezone | Acceptable for single-location use |
 | Service worker inactive on HTTP | No offline support in local dev | Expected — production only |
 | Windows path separators in scripts | backup.sh is Linux-only | Only runs inside Alpine container — correct |
+| No chart/graph views | No visual of weight trend over time | V2 — Recharts overlay chart |
+| No weight history page | Weight logs only visible on dashboard as latest trend | V2 |

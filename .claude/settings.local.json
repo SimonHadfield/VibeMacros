@@ -7,7 +7,16 @@
       "Bash(git tag *)",
       "Bash(npm install *)",
       "Bash(npm test *)",
-      "Bash(npm run *)"
+      "Bash(npm run *)",
+      "Bash(npx jest *)",
+      "Bash(powershell -Command \"Remove-Item -Recurse -Force 'A:\\\\dev\\\\VibeMacros\\\\frontend\\\\.next' -ErrorAction SilentlyContinue; Write-Output 'Cleared'\")",
+      "Bash(git -C \"a:/dev/VibeMacros\" status)",
+      "Bash(git -C a:/dev/VibeMacros add CLAUDE.md ARCHITECTURE.md frontend/src/app/dashboard/page.tsx frontend/src/app/layout.tsx frontend/src/app/log/meal/page.tsx frontend/src/app/log/weight/page.tsx frontend/src/app/partner/page.tsx frontend/src/app/phase/page.tsx frontend/src/app/settings/page.tsx frontend/src/components/bottom-nav.tsx)",
+      "Bash(git -C a:/dev/VibeMacros commit -m ' *)",
+      "Bash(git -C \"a:/dev/VibeMacros\" tag v2.0.0-navigation)",
+      "Bash(git -C \"a:/dev/VibeMacros\" log --oneline -5)",
+      "PowerShell(git -C \"A:\\\\dev\\\\VibeMacros\" stash list)",
+      "PowerShell(git -C \"A:\\\\dev\\\\VibeMacros\" show b7fae24:frontend/.next/server/app-paths-manifest.json 2>&1)"
     ]
   }
 }

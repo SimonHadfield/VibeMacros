@@ -19,7 +19,7 @@ const ACCENT_HEX: Record<AccentTheme, string> = {
   coral:         '#F97316',
   infrared:      '#EF4444',
   matrix:        '#22C55E',
-  coral_burn:    '#F97316',
+  coral_burn:    '#FB923C',
   arctic:        '#67E8F9',
   gunmetal:      '#9CA3AF',
 }
@@ -49,7 +49,7 @@ const PROTEIN_METHOD_LABELS: Record<ProteinGoalMethod, string> = {
 
 export default function SettingsPage() {
   const router = useRouter()
-  const { user, isLoading: authLoading, logout } = useAuth()
+  const { user, isLoading: authLoading, logout, refreshUser } = useAuth()
   const { latestTrend } = useWeightTrend()
 
   const [displayName,   setDisplayName]   = useState('')
@@ -99,20 +99,26 @@ export default function SettingsPage() {
   async function handleSave() {
     if (!user) return
     setIsSaving(true)
-    const parsedEma  = parseInt(emaSpan, 10)
-    const parsedProt = parseFloat(proteinValue)
-    await pb.collection('users').update(user.id, {
-      display_name:           displayName.trim() || user.display_name,
-      accent_theme:           accentTheme,
-      protein_goal_method:    proteinMethod,
-      protein_goal_value:     isNaN(parsedProt) ? user.protein_goal_value : parsedProt,
-      ema_span_default:       isNaN(parsedEma)  ? user.ema_span_default   : Math.max(3, Math.min(30, parsedEma)),
-      cycle_tracking_enabled: cycleTracking,
-    })
-    injectTheme(accentTheme)
-    setIsSaving(false)
-    setSavedMsg('Saved')
-    setTimeout(() => setSavedMsg(''), 2000)
+    try {
+      const parsedEma  = parseInt(emaSpan, 10)
+      const parsedProt = parseFloat(proteinValue)
+      await pb.collection('users').update(user.id, {
+        display_name:           displayName.trim() || user.display_name,
+        accent_theme:           accentTheme,
+        protein_goal_method:    proteinMethod,
+        protein_goal_value:     isNaN(parsedProt) ? user.protein_goal_value : parsedProt,
+        ema_span_default:       isNaN(parsedEma)  ? user.ema_span_default   : Math.max(3, Math.min(30, parsedEma)),
+        cycle_tracking_enabled: cycleTracking,
+      })
+      await refreshUser()
+      setSavedMsg('Saved')
+      setTimeout(() => setSavedMsg(''), 2000)
+    } catch (err) {
+      setSavedMsg(err instanceof Error ? err.message : 'Save failed')
+      setTimeout(() => setSavedMsg(''), 3000)
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   function handleThemeSelect(theme: AccentTheme) {
@@ -123,7 +129,7 @@ export default function SettingsPage() {
   return (
     <main
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
-      className="max-w-lg mx-auto px-4 py-6 pb-20"
+      className="max-w-lg mx-auto px-4 py-6 pb-24"
     >
       <header className="mb-6">
         <h1 style={{ color: 'var(--text-primary)' }} className="text-lg font-semibold">
@@ -322,7 +328,15 @@ export default function SettingsPage() {
         style={{ backgroundColor: 'var(--accent)' }}
         className="w-full rounded-xl py-3.5 text-sm font-semibold text-white transition-opacity disabled:opacity-50 mb-4"
       >
-        {isSaving ? 'Saving…' : savedMsg || 'Save Changes'}
+        <span
+          style={
+            savedMsg && /failed|error/i.test(savedMsg)
+              ? { color: 'var(--text-muted)' }
+              : undefined
+          }
+        >
+          {isSaving ? 'Saving…' : savedMsg || 'Save Changes'}
+        </span>
       </button>
 
       {/* ── SIGN OUT ── */}

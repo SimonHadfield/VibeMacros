@@ -19,7 +19,7 @@ This is a **personal health application** — precision, correctness, and privac
 | Version | Status | Focus | Runnable |
 |---------|--------|-------|----------|
 | V1 | 🟢 Complete | Core logging, EMA weight trend, phase management, partner dashboard | Yes — see dev-quickstart.md |
-| V2 | 🟠 In Progress | Bottom nav, settings page, meal edit/delete, real-time refresh, barcode scan, photo vault | Yes — see dev-quickstart.md |
+| V2 | 🟠 In Progress | Bottom nav, settings, meal edit/delete, real-time refresh (complete). Barcode scan, photo vault, dynamic TDEE (planned) | Yes — see dev-quickstart.md |
 | V3 | 🔵 Planned | Claude Vision photo-to-macro, Apple/Samsung Health integration | No |
 
 ---
@@ -35,6 +35,10 @@ Update this section at the end of every Claude Code session.
 | Dashboard | v1.0.0-dashboard | Full PWA: login, dashboard, training toggle, macro tap-toggle, trend weight | Yes — after Docker + Cloudflare setup |
 | Complete | v1.0.0-complete | + Meal logging, weight logging, phase management, partner dashboard, PWA, dev quickstart | Yes — see dev-quickstart.md |
 | V2-Navigation | v2.0.0-navigation | + Bottom nav, settings page, meal edit/delete, real-time refresh | Yes — see dev-quickstart.md |
+
+> Run `git tag` to verify all milestone tags exist on your machine.
+> If v1.0.0-complete is missing, run:
+> `git tag v1.0.0-complete v1.0.0-dashboard~0 --force` or re-tag at HEAD.
 
 **Latest tagged build is v2.0.0-navigation.** See dev-quickstart.md for local preview
 (no Docker needed) or getting-started.md for full Docker + Cloudflare production setup.
@@ -137,7 +141,7 @@ User accent colours are set via CSS variables injected on login. Available theme
 | `coral` | `#F97316` | Alternate |
 | `infrared` | `#EF4444` | Alternate |
 | `matrix` | `#22C55E` | Alternate |
-| `coral_burn` | `#F97316` | Alternate |
+| `coral_burn` | `#FB923C` | Alternate |
 | `arctic` | `#67E8F9` | Alternate |
 | `gunmetal` | `#9CA3AF` | Alternate |
 
@@ -203,6 +207,7 @@ Base palette (all themes):
 ## Getting Help
 
 - Project docs: `README.md`
+- System architecture: `ARCHITECTURE.md`
 - Setup guide: `getting-started.md`
 - This file: `CLAUDE.md`
 - Test suite: `npx jest` from project root

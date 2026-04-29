@@ -28,8 +28,6 @@ export function usePhase(): UsePhaseResult {
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const today = todayDateString()
-
   useEffect(() => {
     if (!user) {
       setIsLoading(false)
@@ -39,6 +37,7 @@ export function usePhase(): UsePhaseResult {
     let cancelled = false
 
     const fetchData = async () => {
+      const today = todayDateString()
       try {
         setIsLoading(true)
         setError(null)
@@ -55,7 +54,7 @@ export function usePhase(): UsePhaseResult {
           )
           if (!cancelled) setTrainingDay(td as TrainingDay)
         } catch {
-          // No training_day record for today yet — default to training
+          // No training_day record for today yet — default to rest
           if (!cancelled) setTrainingDay(null)
         }
       } catch (err) {
@@ -71,12 +70,12 @@ export function usePhase(): UsePhaseResult {
     return () => {
       cancelled = true
     }
-  }, [user, today])
+  }, [user])
 
   const toggleTrainingDay = useCallback(async (): Promise<void> => {
     if (!user) return
-
-    const newIsTraining = !(trainingDay?.is_training ?? true)
+    const today = todayDateString()
+    const newIsTraining = !(trainingDay?.is_training ?? false)
 
     if (trainingDay) {
       const updated = await pb.collection('training_days').update(trainingDay.id, {
@@ -92,9 +91,9 @@ export function usePhase(): UsePhaseResult {
       })
       setTrainingDay(created as TrainingDay)
     }
-  }, [user, trainingDay, activePhase, today])
+  }, [user, trainingDay, activePhase])
 
-  const isTrainingDay = trainingDay?.is_training ?? true
+  const isTrainingDay = trainingDay?.is_training ?? false
 
   return { activePhase, isLoading, error, isTrainingDay, toggleTrainingDay }
 }

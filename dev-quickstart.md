@@ -52,6 +52,14 @@ In .env.local, temporarily change the URL to your laptop's local IP:
 
 Restart the dev server after changing .env.local.
 
+> ⚠️ **Important for production builds:** NEXT_PUBLIC_ environment variables
+> are embedded at build time when running `npm run build`. If you later run
+> `docker compose up --build`, the build inside Docker uses the
+> NEXT_PUBLIC_POCKETBASE_URL from your `.env` file (not `.env.local`).
+> Ensure your production `.env` has the correct Cloudflare Tunnel URL
+> set before running the Docker build. Changing `.env.local` after a
+> production build has no effect on the built output.
+
 To install as PWA on your phone in dev mode:
   iPhone: Safari -> Share -> Add to Home Screen
   Android: Chrome three-dot menu -> Add to Home Screen

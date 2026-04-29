@@ -15,7 +15,7 @@ Your data never leaves your machine. External access is handled via a free Cloud
 
 ## Feature Overview
 
-### V1 (Current)
+### V1 (Complete — `v1.0.0-complete`)
 
 **Dashboard**
 - Calories remaining / consumed — tap to toggle between views
@@ -23,6 +23,8 @@ Your data never leaves your machine. External access is handled via a free Cloud
 - Yesterday's EMA trend weight with delta indicator
 - Training / Rest day toggle — instantly switches macro targets
 - Today's meal log (scrollable, grouped by meal slot)
+- Edit or remove any logged meal inline — grams, slot, and macros all recalculated on save
+- Real-time updates — dashboard refreshes automatically via PocketBase live subscriptions when a meal is logged in another tab or device
 
 **Weight Tracking**
 - Daily fasted weigh-in logging
@@ -52,19 +54,31 @@ Your data never leaves your machine. External access is handled via a free Cloud
 - Log BF%, waist circumference, and muscle mass alongside or independently of weight
 - FFMI (Fat-Free Mass Index) calculated and displayed — natural upper limit reference (~25 male / ~22 female)
 
+**Navigation**
+- Fixed bottom navigation bar: Home / Log / Phase / Partner / Settings
+- Active tab highlighted in user accent colour with safe-area padding for iPhone notch
+
+**Settings**
+- Edit display name
+- Live accent colour picker — 8 themes, CSS variable updates instantly on tap
+- Protein goal method (g/kg · g/lb · fixed grams) with live gram calculation preview
+- EMA smoothing span (3–30 days)
+- Cycle-aware smoothing toggle (female profiles only)
+- Save to PocketBase profile / Sign out
+
 **PWA**
 - Installs to home screen on iPhone and Android
 - Full-screen, no address bar
 - Offline shell (cached dashboard renders without network)
-- Per-user accent colour themes
+- Per-user accent colour themes (8 options)
 
 ---
 
-### V2 (Planned)
+### V2 — Remaining planned features
 
 - Barcode scanner via Open Food Facts API
 - Photo Vault (weekly check-in photos, stored locally)
-- Dynamic TDEE: calculate True Expenditure from trend weight delta vs caloric intake over a 14-21 day rolling window
+- Dynamic TDEE: calculate True Expenditure from trend weight delta vs caloric intake over a 14–21 day rolling window
 - Wilks score and Sinclair score calculations (powerlifting strength benchmarks)
 - FFMI and TDEE full test suites
 - Push notifications for missed weigh-ins
@@ -207,6 +221,7 @@ Per-user accent colour, applied as a CSS variable on login.
 | Coral | `#F97316` | Alternate |
 | Infrared | `#EF4444` | Alternate |
 | Matrix Green | `#22C55E` | Alternate |
+| Coral Burn | `#F97316` | Alternate |
 | Arctic | `#67E8F9` | Alternate |
 | Gunmetal | `#9CA3AF` | Alternate |
 
@@ -233,6 +248,8 @@ npm run test:coverage       # Full coverage report
 npm run test:watch          # Watch mode
 ```
 
+Current result: **64 / 64 tests pass**. See [testsuite.md](testsuite.md) for a full per-test breakdown with pass/fail status, what each test verifies, and manual test checklist for browser features.
+
 ### Coverage Requirements
 
 | Category | Minimum |
@@ -244,11 +261,11 @@ npm run test:watch          # Watch mode
 
 ### Test Files
 
-| File | What It Tests |
-|---|---|
-| `tests/unit/ema.test.ts` | EMA alpha, series calculation, cycle-aware smoothing, prediction, 7-day average |
-| `tests/unit/macros.test.ts` | Protein goal, macro progress, scaling, FFMI, BMR, TDEE, training day selection |
-| `tests/integration/v1-smoke.test.ts` | Full user journeys: morning routine, cycle smoothing, tap-toggle, phase comparison, partner boundary, TDEE pipeline |
+| File | Tests | What It Tests |
+|---|------:|---|
+| `tests/unit/ema.test.ts` | 20 | EMA alpha, series calculation, cycle-aware smoothing, prediction, 7-day average |
+| `tests/unit/macros.test.ts` | 30 | Protein goal, macro progress, scaling, FFMI, BMR, TDEE, training day selection |
+| `tests/integration/v1-smoke.test.ts` | 14 | Full user journeys: morning routine, cycle smoothing, tap-toggle, phase comparison, partner boundary, TDEE pipeline |
 
 ---
 
@@ -271,11 +288,12 @@ vibemacros/
 │
 ├── pocketbase/
 │   └── pb_migrations/
-│       ├── 001_users_profile.js     <- User profile extension
-│       ├── 002_phases.js            <- Phase management schema
-│       ├── 003_weight_logs.js       <- Weight + EMA storage
-│       ├── 004_meal_logs.js         <- Food items + meal entries
-│       └── 005_training_days.js     <- Training/rest classification
+│       ├── 001_users_profile.js            <- User profile extension
+│       ├── 002_phases.js                   <- Phase management schema
+│       ├── 003_weight_logs.js              <- Weight + EMA storage
+│       ├── 004_meal_logs.js                <- Food items + meal entries
+│       ├── 005_training_days.js            <- Training/rest classification
+│       └── 006_partner_dashboard_access.js <- Partner sharing access rules
 │
 ├── frontend/
 │   ├── Dockerfile
@@ -283,29 +301,31 @@ vibemacros/
 │   ├── tailwind.config.js
 │   ├── public/
 │   │   ├── manifest.json            <- PWA manifest
-│   │   └── sw.js                    <- Service worker
+│   │   └── sw.js                    <- Service worker (cache-first shell)
 │   └── src/
 │       ├── app/
-│       │   ├── (auth)/login/        <- Login page
-│       │   ├── dashboard/           <- Main dashboard
-│       │   ├── log/meal/            <- Meal logging
-│       │   ├── log/weight/          <- Weight logging
-│       │   ├── phase/               <- Phase management
-│       │   └── partner/             <- Partner dashboard
+│       │   ├── (auth)/login/page.tsx  <- Login page
+│       │   ├── dashboard/page.tsx     <- Main dashboard
+│       │   ├── log/meal/page.tsx      <- Meal logging (search / recent / quick-add)
+│       │   ├── log/weight/page.tsx    <- Weight logging + EMA preview
+│       │   ├── phase/page.tsx         <- Phase management
+│       │   ├── partner/page.tsx       <- Partner dashboard
+│       │   ├── settings/page.tsx      <- Profile, theme, protein goal, EMA span
+│       │   ├── layout.tsx             <- Root layout — AuthProvider + BottomNav + SW
+│       │   ├── globals.css            <- CSS variables + Tailwind directives
+│       │   └── page.tsx               <- Root redirect (/ → /dashboard or /login)
 │       ├── components/
-│       │   ├── ui/                  <- Primitives (button, card, etc.)
-│       │   ├── dashboard/           <- Dashboard-specific components
-│       │   ├── logging/             <- Meal/weight log components
-│       │   └── charts/              <- Recharts wrappers
+│       │   ├── bottom-nav.tsx         <- Fixed 5-tab navigation bar
+│       │   └── macro-card.tsx         <- Tap-to-toggle calorie/protein card
 │       ├── lib/
-│       │   ├── ema.ts               <- Weight trend math (fully tested)
-│       │   ├── macros.ts            <- Protein-first macro math (fully tested)
-│       │   ├── pocketbase.ts        <- PocketBase client singleton
-│       │   └── theme.ts             <- Per-user CSS variable injection
+│       │   ├── ema.ts                 <- Weight trend math (fully tested)
+│       │   ├── macros.ts              <- Protein-first macro math (fully tested)
+│       │   ├── pocketbase.ts          <- PocketBase client singleton + all interfaces
+│       │   └── theme.ts               <- Per-user CSS variable injection
 │       └── hooks/
-│           ├── useAuth.ts           <- Auth state + redirect
-│           ├── usePhase.ts          <- Active phase data
-│           └── useWeightTrend.ts    <- EMA series fetching + calculation
+│           ├── useAuth.tsx            <- Auth context — login, logout, session restore
+│           ├── usePhase.ts            <- Active phase + training/rest toggle
+│           └── useWeightTrend.ts      <- EMA series fetching + calculation
 │
 ├── scripts/
 │   └── backup.sh                    <- Daily automated backup
@@ -327,8 +347,8 @@ vibemacros/
 
 ## Release History
 
-### V1.0.0 — Foundation (Current)
-**Released**: 2026
+### V1.0.0 — Foundation
+**Released**: April 2026 | Tag: `v1.0.0-complete`
 
 **Included:**
 - Docker Compose stack: Next.js + PocketBase + Cloudflare Tunnel + automated backup
@@ -344,8 +364,20 @@ vibemacros/
 - PWA manifest + service worker
 - CLAUDE.md, README.md, getting-started.md
 
-**Not included (deferred):**
-- Barcode scanning, Photo Vault, dynamic TDEE, Claude Vision, Health kit integration
+**Not included (deferred to V2):**
+- Navigation bar, settings page, edit/delete meal logs, real-time dashboard refresh
+- Barcode scanning, Photo Vault, dynamic TDEE, Claude Vision, HealthKit integration
+
+---
+
+### V2.0.0-navigation — Navigation & Settings (Current)
+**Released**: April 2026 | Tag: `v2.0.0-navigation`
+
+**Included:**
+- Bottom navigation bar: 5-tab fixed bar (Home / Log / Phase / Partner / Settings) with active accent highlight and iPhone safe-area padding
+- Settings page: display name, accent colour picker (8 themes, live preview), protein goal method + value with live gram calculation, EMA smoothing span, cycle-aware smoothing toggle (female only), save to PocketBase, sign out
+- Dashboard inline edit/delete: tap `···` on any meal log row to edit grams + slot or remove; confirm step before delete; macros recalculated from stored per-100g values
+- Real-time dashboard refresh: PocketBase live subscription on `meal_logs` — dashboard updates automatically when a meal is logged in another tab or device
 
 ---
 
@@ -418,7 +450,7 @@ vibemacros/
 
 This is a private project, but when extending for V2/V3:
 
-1. Add new PocketBase collections via a new migration file (`006_*.js`)
+1. Add new PocketBase collections via a new migration file (`007_*.js`)
 2. Add new lib functions to `frontend/src/lib/`
 3. Write tests before or alongside the implementation
 4. Update `CLAUDE.md` feature boundary section

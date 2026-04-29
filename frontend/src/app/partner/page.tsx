@@ -18,7 +18,7 @@ const ACCENT_HEX: Record<AccentTheme, string> = {
   coral:         '#F97316',
   infrared:      '#EF4444',
   matrix:        '#22C55E',
-  coral_burn:    '#F97316',
+  coral_burn:    '#FB923C',
   arctic:        '#67E8F9',
   gunmetal:      '#9CA3AF',
 }
@@ -137,7 +137,7 @@ export default function PartnerPage() {
   return (
     <main
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
-      className="max-w-lg mx-auto px-4 py-6 pb-20"
+      className="max-w-lg mx-auto px-4 py-6 pb-24"
     >
       <div className="mb-6">
         <Link href="/dashboard" style={{ color: 'var(--text-muted)' }} className="text-sm">

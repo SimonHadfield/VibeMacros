@@ -148,8 +148,21 @@ export default function DashboardPage() {
 
   async function handleSaveEdit() {
     if (!editingLog) return
-    const log     = mealLogs.find((l) => l.id === editingLog.id)
+    const log = mealLogs.find((l) => l.id === editingLog.id)
     if (!log) return
+
+    // Quick-add entries have no food_item relation — only meal_slot can change
+    if (!log.food_item) {
+      await pb.collection('meal_logs').update(editingLog.id, {
+        meal_slot: editingLog.slot,
+      })
+      setEditingLog(null)
+      setOpenMenuId(null)
+      refetchTodayLogs()
+      return
+    }
+
+    // food_item entry — safe to re-scale macros from per-100g ratio
     const amountG = parseFloat(editingLog.amountG)
     if (isNaN(amountG) || amountG <= 0) return
     const scaled: MacroTotals = scaleMacros(logPer100g(log), amountG)
@@ -205,7 +218,7 @@ export default function DashboardPage() {
   return (
     <main
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
-      className="max-w-lg mx-auto px-4 py-6 pb-20"
+      className="max-w-lg mx-auto px-4 py-6 pb-24"
     >
       {/* ── HEADER ── */}
       <header className="flex items-start justify-between mb-6">
@@ -389,15 +402,17 @@ export default function DashboardPage() {
                               type="number"
                               inputMode="decimal"
                               value={editingLog!.amountG}
+                              disabled={!log.food_item}
                               onChange={(e) =>
                                 setEditingLog((prev) =>
                                   prev ? { ...prev, amountG: e.target.value } : null
                                 )
                               }
                               style={{
-                                backgroundColor: 'var(--bg-secondary)',
+                                backgroundColor: log.food_item ? 'var(--bg-secondary)' : 'var(--bg-primary)',
                                 border: '1px solid var(--border)',
-                                color: 'var(--text-primary)',
+                                color: log.food_item ? 'var(--text-primary)' : 'var(--text-muted)',
+                                opacity: log.food_item ? 1 : 0.5,
                               }}
                               className="w-24 rounded-lg px-3 py-1.5 text-sm"
                               placeholder="grams"
@@ -421,7 +436,13 @@ export default function DashboardPage() {
                               ))}
                             </select>
                           </div>
-                          {preview && (
+                          {!log.food_item && (
+                            <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-1 mb-1">
+                              Grams cannot be adjusted for quick-add entries.
+                              You can change the meal slot below.
+                            </p>
+                          )}
+                          {preview && log.food_item && (
                             <p style={{ color: 'var(--text-muted)' }} className="text-xs mb-2">
                               {Math.round(preview.calories)} kcal · {Math.round(preview.protein_g * 10) / 10}g P
                             </p>

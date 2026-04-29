@@ -122,7 +122,7 @@ export default function WeightLogPage() {
   return (
     <main
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
-      className="max-w-lg mx-auto px-4 py-6 pb-20"
+      className="max-w-lg mx-auto px-4 py-6 pb-24"
     >
       {/* Back */}
       <div className="mb-6">

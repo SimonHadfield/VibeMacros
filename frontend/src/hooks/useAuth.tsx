@@ -17,6 +17,7 @@ interface AuthState {
   isLoading: boolean
   login: (email: string, password: string) => Promise<void>
   logout: () => void
+  refreshUser: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthState | null>(null)
@@ -64,8 +65,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     router.push('/login')
   }
 
+  const refreshUser = async (): Promise<void> => {
+    if (!pb.authStore.model?.id) return
+    const updated = await pb.collection('users').getOne(
+      pb.authStore.model.id
+    ) as unknown as UserProfile
+    pb.authStore.save(pb.authStore.token, updated)
+    setUser(updated)
+    injectTheme(updated.accent_theme)
+  }
+
   return (
-    <AuthContext.Provider value={{ user, isLoading, login, logout }}>
+    <AuthContext.Provider value={{ user, isLoading, login, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   )

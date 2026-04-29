@@ -6,7 +6,7 @@ const ACCENT_HEX: Record<AccentTheme, string> = {
   coral:         '#F97316',
   infrared:      '#EF4444',
   matrix:        '#22C55E',
-  coral_burn:    '#F97316',
+  coral_burn:    '#FB923C',
   arctic:        '#67E8F9',
   gunmetal:      '#9CA3AF',
 }
