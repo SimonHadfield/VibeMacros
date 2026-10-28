@@ -9,11 +9,32 @@ import { pb } from '@/lib/pocketbase'
 import type { FoodItem, MealLog } from '@/lib/pocketbase'
 import { scaleMacros } from '@/lib/macros'
 import type { MacroTotals } from '@/lib/macros'
+import {
+  fetchProductByBarcode,
+  searchOpenFoodFacts,
+  type ExternalFoodItem,
+} from '@/lib/open-food-facts'
+import { BarcodeScanner } from '@/components/barcode-scanner'
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-type Mode = 'search' | 'recent' | 'quick_add'
+type Mode = 'search' | 'scan' | 'recent' | 'quick_add'
+
+export type UnifiedFoodItem = {
+  id?: string
+  name: string
+  brand?: string
+  calories_per_100g: number
+  protein_per_100g: number
+  carbs_per_100g?: number
+  fat_per_100g?: number
+  fibre_per_100g?: number
+  default_serving_g?: number
+  serving_label?: string
+  source?: 'manual' | 'open_food_facts' | 'quick_add'
+  barcode?: string
+}
 
 const MEAL_SLOTS: MealLog['meal_slot'][] = [
   'breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout',
@@ -41,7 +62,7 @@ function defaultMealSlot(): MealLog['meal_slot'] {
   return 'snack'
 }
 
-function foodToScaleInput(food: FoodItem) {
+function foodToScaleInput(food: UnifiedFoodItem) {
   return {
     calories:  food.calories_per_100g,
     protein_g: food.protein_per_100g,
@@ -51,7 +72,7 @@ function foodToScaleInput(food: FoodItem) {
 }
 
 // ---------------------------------------------------------------------------
-// Sub-components (inline — no separate files needed for these small pieces)
+// Sub-components
 // ---------------------------------------------------------------------------
 
 interface MacroPreviewProps {
@@ -83,8 +104,8 @@ function MacroPreview({ macros }: MacroPreviewProps) {
 }
 
 interface ServingPanelProps {
-  food: FoodItem
-  onLog: (food: FoodItem, grams: number, slot: MealLog['meal_slot']) => Promise<void>
+  food: UnifiedFoodItem
+  onLog: (food: UnifiedFoodItem, grams: number, slot: MealLog['meal_slot']) => Promise<void>
   isLogging: boolean
 }
 function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
@@ -103,17 +124,32 @@ function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
       style={{ backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border)' }}
       className="rounded-2xl p-5 mt-2"
     >
-      <p style={{ color: 'var(--text-primary)' }} className="font-semibold mb-1">
-        {food.name}
-      </p>
-      {food.brand && (
+      <div className="flex items-start justify-between gap-2 mb-1">
+        <div>
+          <p style={{ color: 'var(--text-primary)' }} className="font-semibold">
+            {food.name}
+          </p>
+          {food.brand && (
+            <p style={{ color: 'var(--text-muted)' }} className="text-xs">
+              {food.brand}
+            </p>
+          )}
+        </div>
+        {food.source === 'open_food_facts' && (
+          <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 shrink-0">
+            Open Food Facts
+          </span>
+        )}
+      </div>
+
+      {food.serving_label && (
         <p style={{ color: 'var(--text-muted)' }} className="text-xs mb-3">
-          {food.brand}
+          Serving: {food.serving_label}
         </p>
       )}
 
       {/* Grams input */}
-      <div className="flex items-center gap-3 mb-3">
+      <div className="flex items-center gap-3 mb-3 mt-2">
         <input
           type="number"
           inputMode="decimal"
@@ -167,13 +203,10 @@ function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
   )
 }
 
-// ---------------------------------------------------------------------------
-// FoodListItem — shared between Search and Recent modes
-// ---------------------------------------------------------------------------
 interface FoodListItemProps {
-  food: FoodItem
+  food: UnifiedFoodItem
   isSelected: boolean
-  onSelect: (food: FoodItem) => void
+  onSelect: (food: UnifiedFoodItem) => void
 }
 function FoodListItem({ food, isSelected, onSelect }: FoodListItemProps) {
   return (
@@ -187,11 +220,18 @@ function FoodListItem({ food, isSelected, onSelect }: FoodListItemProps) {
     >
       <div className="flex items-center justify-between">
         <div className="min-w-0 flex-1">
-          <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium truncate">
-            {food.name}
-          </p>
+          <div className="flex items-center gap-2">
+            <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium truncate">
+              {food.name}
+            </p>
+            {food.source === 'open_food_facts' && (
+              <span className="text-[9px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
+                OFF
+              </span>
+            )}
+          </div>
           {food.brand && (
-            <p style={{ color: 'var(--text-muted)' }} className="text-xs">
+            <p style={{ color: 'var(--text-muted)' }} className="text-xs truncate">
               {food.brand}
             </p>
           )}
@@ -218,15 +258,21 @@ export default function MealLogPage() {
   const { activePhase, isTrainingDay } = usePhase()
 
   const [mode, setMode] = useState<Mode>('search')
-  const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null)
+  const [selectedFood, setSelectedFood] = useState<UnifiedFoodItem | null>(null)
   const [isLogging, setIsLogging] = useState(false)
   const [logError, setLogError] = useState<string | null>(null)
 
   // ── SEARCH STATE ──
   const [query, setQuery] = useState('')
-  const [searchResults, setSearchResults] = useState<FoodItem[]>([])
+  const [localResults, setLocalResults] = useState<FoodItem[]>([])
+  const [offResults, setOffResults] = useState<ExternalFoodItem[]>([])
   const [isSearching, setIsSearching] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
+
+  // ── SCANNER STATE ──
+  const [showScanner, setShowScanner] = useState(false)
+  const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false)
+  const [scannerNotification, setScannerNotification] = useState<string | null>(null)
 
   // ── RECENT STATE ──
   const [recentFoods, setRecentFoods] = useState<FoodItem[]>([])
@@ -240,6 +286,7 @@ export default function MealLogPage() {
   const [qaFat, setQaFat]           = useState('')
   const [qaGrams, setQaGrams]       = useState('')
   const [qaSlot, setQaSlot]         = useState<MealLog['meal_slot']>(defaultMealSlot())
+  const [qaBarcode, setQaBarcode]   = useState<string | undefined>()
   const [qaSubmitting, setQaSubmitting] = useState(false)
   const [qaError, setQaError]       = useState<string | null>(null)
 
@@ -250,7 +297,7 @@ export default function MealLogPage() {
     }
   }, [mode])
 
-  // Switch to recent mode on open if recent foods exist (loaded lazily)
+  // Switch to recent mode on open if recent foods exist
   useEffect(() => {
     if (!user || recentLoaded) return
     let cancelled = false
@@ -286,55 +333,123 @@ export default function MealLogPage() {
     return () => { cancelled = true }
   }, [user, recentLoaded, mode, query])
 
-  // Debounced search
+  // Hybrid debounced search (Local PocketBase + Open Food Facts)
   useEffect(() => {
     if (mode !== 'search') return
-    if (!query.trim()) {
-      setSearchResults([])
+    const cleanQuery = query.trim()
+    if (!cleanQuery) {
+      setLocalResults([])
+      setOffResults([])
       return
     }
+
     const timer = setTimeout(async () => {
       if (!user) return
       setIsSearching(true)
+
       try {
-        const result = await pb.collection('food_items').getList(1, 20, {
-          filter: `name ~ "${query.trim()}"`,
+        // 1. Search local PocketBase library
+        const localPromise = pb.collection('food_items').getList(1, 20, {
+          filter: `name ~ "${cleanQuery}"`,
           sort: '+name',
-        })
-        setSearchResults(result.items as FoodItem[])
+        }).then((res) => res.items as FoodItem[]).catch(() => [] as FoodItem[])
+
+        // 2. Search Open Food Facts if query is at least 3 characters
+        const offPromise = cleanQuery.length >= 3
+          ? searchOpenFoodFacts(cleanQuery, 10).catch(() => [] as ExternalFoodItem[])
+          : Promise.resolve([] as ExternalFoodItem[])
+
+        const [localRes, offRes] = await Promise.all([localPromise, offPromise])
+
+        setLocalResults(localRes)
+        // Filter out Open Food Facts items if already present in local results by name/barcode
+        const localNames = new Set(localRes.map((f) => f.name.toLowerCase().trim()))
+        const filteredOff = offRes.filter((item) => !localNames.has(item.name.toLowerCase().trim()))
+        setOffResults(filteredOff)
       } catch {
-        setSearchResults([])
+        setLocalResults([])
+        setOffResults([])
       } finally {
         setIsSearching(false)
       }
     }, 300)
+
     return () => clearTimeout(timer)
   }, [query, mode, user])
 
-  // When mode changes, clear selected food
+  // Handle Mode changes
   const handleModeChange = (m: Mode) => {
+    if (m === 'scan') {
+      setShowScanner(true)
+      return
+    }
     setMode(m)
     setSelectedFood(null)
     setLogError(null)
+    setScannerNotification(null)
   }
 
-  const handleSelectFood = (food: FoodItem) => {
-    setSelectedFood((prev) => (prev?.id === food.id ? null : food))
+  const handleSelectFood = (food: UnifiedFoodItem) => {
+    const isSame = selectedFood?.id
+      ? selectedFood.id === food.id
+      : selectedFood?.name === food.name && selectedFood?.barcode === food.barcode
+
+    setSelectedFood(isSame ? null : food)
     setLogError(null)
   }
 
-  // ── Log a food item (Search / Recent) ──
+  // ── Log a food item (Local or Open Food Facts with Auto-Caching) ──
   const handleLogFood = useCallback(
-    async (food: FoodItem, grams: number, slot: MealLog['meal_slot']) => {
+    async (food: UnifiedFoodItem, grams: number, slot: MealLog['meal_slot']) => {
       if (!user) return
       setIsLogging(true)
       setLogError(null)
+
       try {
+        let foodItemId = food.id
+
+        // If from Open Food Facts and not yet saved in PocketBase, cache it now
+        if (!foodItemId) {
+          // Check if it was already saved previously with this barcode
+          if (food.barcode) {
+            try {
+              const existing = await pb.collection('food_items').getList(1, 1, {
+                filter: `barcode = "${food.barcode}"`,
+              })
+              if (existing.items.length > 0) {
+                foodItemId = existing.items[0].id
+              }
+            } catch {
+              // Ignore lookup error and proceed to create
+            }
+          }
+
+          // If still no ID, create in PocketBase
+          if (!foodItemId) {
+            const created = await pb.collection('food_items').create({
+              created_by: user.id,
+              name: food.name.trim(),
+              brand: food.brand?.trim() || undefined,
+              calories_per_100g: food.calories_per_100g,
+              protein_per_100g: food.protein_per_100g,
+              carbs_per_100g: food.carbs_per_100g ?? 0,
+              fat_per_100g: food.fat_per_100g ?? 0,
+              fibre_per_100g: food.fibre_per_100g,
+              default_serving_g: food.default_serving_g ?? 100,
+              serving_label: food.serving_label,
+              source: food.source ?? 'open_food_facts',
+              barcode: food.barcode,
+            })
+            foodItemId = created.id
+          }
+        }
+
         const macros = scaleMacros(foodToScaleInput(food), grams)
+
         await pb.collection('meal_logs').create({
           user: user.id,
           ...(activePhase ? { phase: activePhase.id } : {}),
-          food_item: food.id,
+          food_item: foodItemId,
           date: `${todayDateString()} 00:00:00`,
           meal_slot: slot,
           amount_g: grams,
@@ -344,6 +459,7 @@ export default function MealLogPage() {
           fat_g: macros.fat_g,
           is_training_day: isTrainingDay,
         })
+
         router.push('/dashboard')
       } catch (err) {
         setLogError(err instanceof Error ? err.message : 'Failed to log meal')
@@ -353,6 +469,49 @@ export default function MealLogPage() {
     },
     [user, activePhase, isTrainingDay, router]
   )
+
+  // ── Barcode Detection Handler ──
+  const handleBarcodeScanned = async (barcode: string) => {
+    setIsLookingUpBarcode(true)
+    setScannerNotification(null)
+
+    try {
+      // 1. Check local PocketBase food items first
+      const localMatch = await pb.collection('food_items').getList(1, 1, {
+        filter: `barcode = "${barcode}"`,
+      })
+
+      if (localMatch.items.length > 0) {
+        const item = localMatch.items[0] as FoodItem
+        setSelectedFood(item)
+        setShowScanner(false)
+        setMode('search')
+        setScannerNotification(`Found locally: ${item.name}`)
+        return
+      }
+
+      // 2. Query Open Food Facts API
+      const offProduct = await fetchProductByBarcode(barcode)
+      if (offProduct) {
+        setSelectedFood(offProduct)
+        setShowScanner(false)
+        setMode('search')
+        setScannerNotification(`Found in Open Food Facts: ${offProduct.name}`)
+        return
+      }
+
+      // 3. Not found anywhere -> prompt Quick Add with barcode attached
+      setShowScanner(false)
+      setMode('quick_add')
+      setQaBarcode(barcode)
+      setScannerNotification(`Barcode ${barcode} not found in database. You can quick-add it below.`)
+    } catch (err) {
+      setShowScanner(false)
+      setScannerNotification(`Error searching for barcode: ${err instanceof Error ? err.message : 'Lookup failed'}`)
+    } finally {
+      setIsLookingUpBarcode(false)
+    }
+  }
 
   // ── Quick Add submit ──
   const handleQuickAdd = async () => {
@@ -375,7 +534,6 @@ export default function MealLogPage() {
     setQaError(null)
 
     try {
-      // Store food item with macros normalised to per-100g
       const factor = 100 / grams
       const foodItem = await pb.collection('food_items').create({
         created_by: user.id,
@@ -386,6 +544,7 @@ export default function MealLogPage() {
         fat_per_100g:      Math.round(fat      * factor * 10) / 10,
         default_serving_g: grams,
         source: 'quick_add',
+        barcode: qaBarcode,
       })
 
       await pb.collection('meal_logs').create({
@@ -416,42 +575,82 @@ export default function MealLogPage() {
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
       className="max-w-lg mx-auto px-4 py-6 pb-24"
     >
-      {/* Back */}
-      <div className="mb-5">
+      {/* Barcode Scanner Modal */}
+      {showScanner && (
+        <BarcodeScanner
+          onScan={handleBarcodeScanned}
+          onClose={() => setShowScanner(false)}
+          isLookingUp={isLookingUpBarcode}
+        />
+      )}
+
+      {/* Back link */}
+      <div className="mb-5 flex items-center justify-between">
         <Link href="/dashboard" style={{ color: 'var(--text-muted)' }} className="text-sm">
           ← Back
         </Link>
       </div>
 
-      <h1 style={{ color: 'var(--text-primary)' }} className="text-xl font-bold mb-5">
-        Log Meal
-      </h1>
+      <div className="flex items-center justify-between mb-5">
+        <h1 style={{ color: 'var(--text-primary)' }} className="text-xl font-bold">
+          Log Meal
+        </h1>
+        {/* Quick Barcode Trigger */}
+        <button
+          onClick={() => setShowScanner(true)}
+          style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white active:opacity-80 transition-opacity"
+        >
+          <span className="text-sm">📷</span>
+          <span>Scan Barcode</span>
+        </button>
+      </div>
 
       {/* Mode selector */}
       <div
         style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
         className="flex rounded-xl p-1 mb-5 gap-1"
       >
-        {(['search', 'recent', 'quick_add'] as Mode[]).map((m) => (
+        {(['search', 'scan', 'recent', 'quick_add'] as Mode[]).map((m) => (
           <button
             key={m}
             onClick={() => handleModeChange(m)}
             style={
-              mode === m
+              mode === m && m !== 'scan'
                 ? { backgroundColor: 'var(--accent)', color: '#fff' }
                 : { color: 'var(--text-muted)' }
             }
             className="flex-1 rounded-lg py-2 text-sm font-medium transition-colors"
           >
-            {m === 'search' ? 'Search' : m === 'recent' ? 'Recent' : 'Quick Add'}
+            {m === 'search' ? 'Search' : m === 'scan' ? '📷 Scan' : m === 'recent' ? 'Recent' : 'Quick Add'}
           </button>
         ))}
       </div>
 
+      {/* Notification banner (e.g. from scanner) */}
+      {scannerNotification && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-primary)',
+          }}
+          className="text-xs rounded-xl px-4 py-3 mb-4 flex items-center justify-between"
+        >
+          <span>{scannerNotification}</span>
+          <button
+            onClick={() => setScannerNotification(null)}
+            className="text-neutral-500 hover:text-white ml-2 text-sm"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Shared log error */}
       {logError && (
         <p
-          style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-card)' }}
+          style={{ color: '#ef4444', backgroundColor: 'var(--bg-card)', border: '1px solid #ef4444' }}
           className="text-sm rounded-xl px-4 py-3 mb-4"
         >
           {logError}
@@ -461,45 +660,97 @@ export default function MealLogPage() {
       {/* ── SEARCH MODE ── */}
       {mode === 'search' && (
         <div>
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={query}
-            onChange={(e) => { setQuery(e.target.value); setSelectedFood(null) }}
-            placeholder="Search foods…"
-            style={{
-              backgroundColor: 'var(--bg-card)',
-              border: '1px solid var(--border)',
-              color: 'var(--text-primary)',
-            }}
-            className="w-full rounded-xl px-4 py-3 text-sm outline-none mb-3"
-          />
+          <div className="relative mb-3">
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onChange={(e) => { setQuery(e.target.value); setSelectedFood(null) }}
+              placeholder="Search foods (e.g. oats, chicken, yogurt)…"
+              style={{
+                backgroundColor: 'var(--bg-card)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+              className="w-full rounded-xl pl-4 pr-12 py-3 text-sm outline-none"
+            />
+            <button
+              onClick={() => setShowScanner(true)}
+              title="Scan Barcode"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 text-neutral-400 hover:text-white"
+            >
+              📷
+            </button>
+          </div>
 
           {isSearching && (
-            <p style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse mb-2">
-              Searching…
+            <p style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse mb-3">
+              Searching local foods & Open Food Facts…
             </p>
           )}
 
-          <div className="flex flex-col gap-2">
-            {searchResults.map((food) => (
-              <div key={food.id}>
-                <FoodListItem
-                  food={food}
-                  isSelected={selectedFood?.id === food.id}
-                  onSelect={handleSelectFood}
-                />
-                {selectedFood?.id === food.id && (
-                  <ServingPanel food={food} onLog={handleLogFood} isLogging={isLogging} />
-                )}
-              </div>
-            ))}
-          </div>
+          {/* Selected Food Serving Panel (if any food is tapped) */}
+          {selectedFood && (
+            <div className="mb-4">
+              <ServingPanel food={selectedFood} onLog={handleLogFood} isLogging={isLogging} />
+            </div>
+          )}
 
-          {!isSearching && query.trim() && searchResults.length === 0 && (
-            <p style={{ color: 'var(--text-muted)' }} className="text-sm text-center mt-6">
-              No results for &ldquo;{query}&rdquo; — try Quick Add instead
-            </p>
+          {/* Results: Local foods */}
+          {localResults.length > 0 && (
+            <div className="mb-4">
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs font-semibold uppercase tracking-wider mb-2">
+                Your Saved Foods
+              </p>
+              <div className="flex flex-col gap-2">
+                {localResults.map((food) => (
+                  <FoodListItem
+                    key={food.id}
+                    food={food}
+                    isSelected={selectedFood?.id === food.id}
+                    onSelect={handleSelectFood}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Results: Open Food Facts */}
+          {offResults.length > 0 && (
+            <div className="mb-4">
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs font-semibold uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                <span>Open Food Facts Results</span>
+                <span className="text-[10px] text-amber-400 font-normal">(tap to auto-save)</span>
+              </p>
+              <div className="flex flex-col gap-2">
+                {offResults.map((food, idx) => (
+                  <FoodListItem
+                    key={food.barcode || `${food.name}-${idx}`}
+                    food={food}
+                    isSelected={selectedFood?.name === food.name && selectedFood?.barcode === food.barcode}
+                    onSelect={handleSelectFood}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!isSearching && query.trim().length >= 2 && localResults.length === 0 && offResults.length === 0 && (
+            <div className="text-center py-8">
+              <p style={{ color: 'var(--text-muted)' }} className="text-sm mb-3">
+                No results for &ldquo;{query}&rdquo;
+              </p>
+              <button
+                onClick={() => {
+                  setMode('quick_add')
+                  setQaName(query.trim())
+                }}
+                style={{ backgroundColor: 'var(--accent)' }}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white"
+              >
+                Quick Add &ldquo;{query}&rdquo;
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -516,7 +767,7 @@ export default function MealLogPage() {
               }}
               className="rounded-2xl p-6 text-sm text-center"
             >
-              No recent foods yet — search to add your first meal
+              No recent foods yet — search or scan to add your first meal
             </div>
           ) : (
             <div className="flex flex-col gap-2">
@@ -540,6 +791,12 @@ export default function MealLogPage() {
       {/* ── QUICK ADD MODE ── */}
       {mode === 'quick_add' && (
         <div className="flex flex-col gap-4">
+          {qaBarcode && (
+            <div className="p-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-neutral-400">
+              Linking to barcode: <span className="font-mono text-white">{qaBarcode}</span>
+            </div>
+          )}
+
           {[
             { label: 'Name', value: qaName, setter: setQaName, type: 'text', required: true, placeholder: 'e.g. Oat porridge' },
             { label: 'Calories', value: qaCalories, setter: setQaCalories, type: 'number', required: true, placeholder: 'kcal' },
@@ -593,7 +850,7 @@ export default function MealLogPage() {
 
           {qaError && (
             <p
-              style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-card)' }}
+              style={{ color: '#ef4444', backgroundColor: 'var(--bg-card)', border: '1px solid #ef4444' }}
               className="text-sm rounded-xl px-4 py-3"
             >
               {qaError}
