@@ -6,6 +6,35 @@
 
 ---
 
+## 0. Infrastructure Notes (PocketBase v0.41 Compatibility)
+
+> [!IMPORTANT]
+> **PocketBase v0.41 Breaking Changes** — The bundled `pocketbase.exe` is v0.41.1. This version introduced two important incompatibilities:
+>
+> ### Migration JS API Removed
+> The legacy `pocketbase/pb_migrations/*.js` files use PocketBase v0.22 API (`Dao`, `Collection`, `SchemaField` constructors). These are completely incompatible with v0.41. **Do not rely on the migrations folder for DB setup.**
+>
+> **Solution:** Use `scripts/init-pocketbase.mjs` to initialize the database via the REST SDK:
+> ```bash
+> node scripts/init-pocketbase.mjs
+> ```
+> This script creates all 5 collections + custom user fields, and is idempotent (safe to re-run).
+>
+> ### System Fields (`created`, `updated`) Not Sortable via API
+> PocketBase v0.41 removed `created` and `updated` from the sortable fields list when querying via the REST API. Sorting by these fields returns HTTP 400.
+>
+> **Working sort alternatives:**
+> - Instead of `sort: '-created'` on `phases` → use `sort: '-start_date'`
+> - Instead of `sort: '+meal_slot,+created'` on `meal_logs` → use `sort: 'meal_slot,-id'`
+> - System field `id` can still be sorted (ascending/descending).
+> - All user-defined fields (e.g. `meal_slot`, `start_date`, `date`, `name`) sort correctly.
+>
+> This fix has been applied in:
+> - [`frontend/src/hooks/usePhase.ts`](frontend/src/hooks/usePhase.ts) — phase fetch
+> - [`frontend/src/app/dashboard/page.tsx`](frontend/src/app/dashboard/page.tsx) — meal logs fetch
+
+---
+
 ## 1. Automated Test Suite
 
 ### 1.1 Running Automated Tests
