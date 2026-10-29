@@ -138,3 +138,4 @@ You can test scanning by displaying these real-world barcodes on a second screen
    - App switches to **Quick Add** mode.
    - Notice banner appears: *"Barcode 999999999999 not found in database. You can quick-add it below."*
    - Barcode is linked to the quick-add entry so it is permanently saved in your local database for next time.
+

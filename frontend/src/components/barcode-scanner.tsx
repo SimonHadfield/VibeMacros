@@ -269,3 +269,4 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
     </div>
   )
 }
+

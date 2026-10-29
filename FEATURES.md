@@ -86,3 +86,4 @@
 - Wrap Next.js web application with `@capacitor/core`, `@capacitor/ios`, and `@capacitor/android`.
 - Integrate `@capacitor-mlkit/barcode-scanning` for high-performance native ML Kit scanning.
 - Setup Apple HealthKit and Android Health Connect bridges.
+

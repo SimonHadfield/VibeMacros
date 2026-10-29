@@ -44,7 +44,7 @@ export function usePhase(): UsePhaseResult {
 
         const phases = await pb.collection('phases').getList(1, 1, {
           filter: `user = "${user.id}" && status = "active"`,
-          sort: '-created',
+          sort: '-start_date',
         })
         if (!cancelled) setActivePhase((phases.items[0] as Phase) ?? null)
 

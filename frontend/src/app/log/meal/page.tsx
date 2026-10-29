@@ -476,18 +476,22 @@ export default function MealLogPage() {
     setScannerNotification(null)
 
     try {
-      // 1. Check local PocketBase food items first
-      const localMatch = await pb.collection('food_items').getList(1, 1, {
-        filter: `barcode = "${barcode}"`,
-      })
+      // 1. Check local PocketBase food items first (with fallback if offline/unauthenticated)
+      try {
+        const localMatch = await pb.collection('food_items').getList(1, 1, {
+          filter: `barcode = "${barcode}"`,
+        })
 
-      if (localMatch.items.length > 0) {
-        const item = localMatch.items[0] as FoodItem
-        setSelectedFood(item)
-        setShowScanner(false)
-        setMode('search')
-        setScannerNotification(`Found locally: ${item.name}`)
-        return
+        if (localMatch.items.length > 0) {
+          const item = localMatch.items[0] as FoodItem
+          setSelectedFood(item)
+          setShowScanner(false)
+          setMode('search')
+          setScannerNotification(`Found locally: ${item.name}`)
+          return
+        }
+      } catch {
+        // Local lookup failed or user unauthenticated — fallback to Open Food Facts
       }
 
       // 2. Query Open Food Facts API

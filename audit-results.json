@@ -1,0 +1,139 @@
+{
+  "timestamp": "2026-10-29T10:42:48.160Z",
+  "loginTest": {
+    "success": true,
+    "routeAfterLogin": "/dashboard"
+  },
+  "pagesAudited": [
+    {
+      "route": "/dashboard",
+      "title": "Alex Athlete",
+      "bodyWidth": 390,
+      "docWidth": 390,
+      "viewportWidth": 390,
+      "hasHorizontalOverflow": false,
+      "overflowCount": 0,
+      "firstOverflow": null,
+      "accentColor": "#3B82F6",
+      "bgPrimary": "#0A0A0A",
+      "hasBottomNav": true
+    },
+    {
+      "route": "/log/meal",
+      "title": "Log Meal",
+      "bodyWidth": 390,
+      "docWidth": 390,
+      "viewportWidth": 390,
+      "hasHorizontalOverflow": false,
+      "overflowCount": 0,
+      "firstOverflow": null,
+      "accentColor": "#3B82F6",
+      "bgPrimary": "#0A0A0A",
+      "hasBottomNav": true
+    },
+    {
+      "route": "/log/weight",
+      "title": "Log Weight",
+      "bodyWidth": 390,
+      "docWidth": 390,
+      "viewportWidth": 390,
+      "hasHorizontalOverflow": false,
+      "overflowCount": 0,
+      "firstOverflow": null,
+      "accentColor": "#3B82F6",
+      "bgPrimary": "#0A0A0A",
+      "hasBottomNav": true
+    },
+    {
+      "route": "/phase",
+      "title": "Phase",
+      "bodyWidth": 390,
+      "docWidth": 390,
+      "viewportWidth": 390,
+      "hasHorizontalOverflow": false,
+      "overflowCount": 0,
+      "firstOverflow": null,
+      "accentColor": "#3B82F6",
+      "bgPrimary": "#0A0A0A",
+      "hasBottomNav": true
+    },
+    {
+      "route": "/settings",
+      "title": "Settings",
+      "bodyWidth": 390,
+      "docWidth": 390,
+      "viewportWidth": 390,
+      "hasHorizontalOverflow": false,
+      "overflowCount": 0,
+      "firstOverflow": null,
+      "accentColor": "#3B82F6",
+      "bgPrimary": "#0A0A0A",
+      "hasBottomNav": true
+    }
+  ],
+  "consoleErrors": [
+    {
+      "text": "Uncaught (in promise)ClientResponseError 400: Something went wrong while processing your request.\n    at eval (webpack-internal:///(app-pages-browser)/./node_modules/pocketbase/dist/pocketbase.es.mjs:21:32687)",
+      "stack": {
+        "callFrames": [
+          {
+            "functionName": "eval",
+            "scriptId": "141",
+            "url": "webpack-internal:///(app-pages-browser)/./node_modules/pocketbase/dist/pocketbase.es.mjs",
+            "lineNumber": 20,
+            "columnNumber": 32686
+          }
+        ]
+      }
+    },
+    {
+      "text": "Uncaught (in promise)ClientResponseError 400: Something went wrong while processing your request.\n    at eval (webpack-internal:///(app-pages-browser)/./node_modules/pocketbase/dist/pocketbase.es.mjs:21:32687)",
+      "stack": {
+        "callFrames": [
+          {
+            "functionName": "eval",
+            "scriptId": "141",
+            "url": "webpack-internal:///(app-pages-browser)/./node_modules/pocketbase/dist/pocketbase.es.mjs",
+            "lineNumber": 20,
+            "columnNumber": 32686
+          }
+        ]
+      }
+    },
+    {
+      "text": "Uncaught (in promise)ClientResponseError 400: Something went wrong while processing your request.\n    at eval (webpack-internal:///(app-pages-browser)/./node_modules/pocketbase/dist/pocketbase.es.mjs:21:32687)",
+      "stack": {
+        "callFrames": [
+          {
+            "functionName": "eval",
+            "scriptId": "664",
+            "url": "webpack-internal:///(app-pages-browser)/./node_modules/pocketbase/dist/pocketbase.es.mjs",
+            "lineNumber": 20,
+            "columnNumber": 32686
+          }
+        ]
+      }
+    }
+  ],
+  "consoleWarnings": [],
+  "networkFailures": [],
+  "layoutIssues": [],
+  "barcodeFlowResult": {
+    "scanTriggered": true,
+    "resolvedProductState": {
+      "hasNutella": true,
+      "hasCalories": true,
+      "hasProtein": true,
+      "hasLogBtn": true,
+      "isLogBtnActive": true,
+      "bodySnippet": "← Back Log Meal 📷 Scan Barcode Search 📷 Scan Recent Quick Add Found in Open Food Facts: Nutella ✕ 📷 Nutella Nutella, Ferrero OPEN FOOD FACTS grams 6g Protein 539 Calories 58g Carbs 31g Fat Breakfast Lunch Dinner Snack Pre-Workout Post-Workout Log It Home Log Phase Partner Settings"
+    },
+    "success": true
+  },
+  "summary": {
+    "passed": false,
+    "totalErrors": 3,
+    "totalWarnings": 0,
+    "layoutBugs": 0
+  }
+}

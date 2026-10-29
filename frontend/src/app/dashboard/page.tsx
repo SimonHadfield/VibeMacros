@@ -109,7 +109,7 @@ export default function DashboardPage() {
     pb.collection('meal_logs')
       .getList(1, 200, {
         filter: `user = "${user.id}" && date >= "${start}" && date <= "${end}"`,
-        sort:   '+meal_slot,+created',
+        sort:   'meal_slot,-id',
         expand: 'food_item',
       })
       .then((result) => setMealLogs(result.items as MealLog[]))

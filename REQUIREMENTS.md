@@ -110,3 +110,4 @@ VibeMacros is architected for cross-platform availability across **iOS (iPhone)*
 2. User can search for any raw or packaged item in the search bar and receive instant real-world results from Open Food Facts or USDA without manual entry.
 3. Logging an external item automatically caches it into the local database for offline reuse.
 4. All existing 72 unit/integration tests continue to pass alongside newly created tests for barcode decoding and food parsing.
+

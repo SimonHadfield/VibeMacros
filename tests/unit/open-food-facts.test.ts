@@ -215,3 +215,4 @@ describe('Open Food Facts: searchOpenFoodFacts', () => {
     expect(res[0].protein_per_100g).toBe(13)
   })
 })
+
