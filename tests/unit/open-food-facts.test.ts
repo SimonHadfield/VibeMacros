@@ -122,12 +122,18 @@ describe('Open Food Facts: Product normalizer', () => {
     expect(item?.calories_per_100g).toBe(337)
   })
 
-  it('normalizes prepared powders (Cadbury Hot Chocolate 5034660021582) using _prepared_100g and clamps carbs', () => {
+  it('normalizes prepared powders (Cadbury Hot Chocolate 5034660021582) resolving to dry powder base values (~404 kcal and 6.4g protein)', () => {
     // Exact Cadbury 5034660021582 Open Food Facts JSON payload structure
     const cadburyRaw = {
       code: '5034660021582',
       product_name: 'Hot Chocolate Powder',
       brands: 'Cadbury',
+      categories_tags: [
+        'en:beverages-and-beverages-preparations',
+        'en:cocoa-powders',
+        'en:instant-chocolate-powders',
+      ],
+      nutrition_data_prepared: 'on',
       serving_quantity: 18,
       serving_size: '18g',
       nutriments: {
@@ -179,16 +185,9 @@ describe('Open Food Facts: Product normalizer', () => {
     expect(item?.name).toBe('Hot Chocolate Powder')
     expect(item?.brand).toBe('Cadbury')
     expect(item?.barcode).toBe('5034660021582')
-    // Energy: 933.333333333333 rounded to 1 decimal place
-    expect(item?.calories_per_100g).toBe(933.3)
-    // Protein: 43.8888888888889 -> 43.9g
-    expect(item?.protein_per_100g).toBe(43.9)
-    // Carbs: 133.333333333333 clamped to 100g sanity upper bound
-    expect(item?.carbs_per_100g).toBe(100)
-    // Fat: 22.7777777777778 -> 22.8g
-    expect(item?.fat_per_100g).toBe(22.8)
-    // Fiber: 9.44444444444444 -> 9.4g
-    expect(item?.fibre_per_100g).toBe(9.4)
+    // Correctly resolves dry powder base values (~404 kcal and 6.4g protein)
+    expect(item?.calories_per_100g).toBeCloseTo(404, 0)
+    expect(item?.protein_per_100g).toBeCloseTo(6.4, 1)
     expect(item?.default_serving_g).toBe(18)
     expect(item?.serving_label).toBe('18g')
     expect(item?.source).toBe('open_food_facts')

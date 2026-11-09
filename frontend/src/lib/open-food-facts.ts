@@ -50,6 +50,36 @@ export function parseNutrientValue(val: unknown): number {
 }
 
 /**
+ * Checks whether the product represents a reconstituted beverage powder mix.
+ */
+export function isReconstitutedBeverage(raw: any): boolean {
+  if (!raw || typeof raw !== 'object') return false
+
+  const prepFlag = String(raw.nutrition_data_prepared || '').toLowerCase()
+  if (prepFlag === 'on' || prepFlag === '1' || prepFlag === 'true') return true
+
+  const categories = [
+    ...(Array.isArray(raw.categories_tags) ? raw.categories_tags : []),
+    ...(Array.isArray(raw.categories_hierarchy) ? raw.categories_hierarchy : []),
+    typeof raw.categories === 'string' ? raw.categories : '',
+    typeof raw.category === 'string' ? raw.category : '',
+    typeof raw.product_name === 'string' ? raw.product_name : '',
+    typeof raw.generic_name === 'string' ? raw.generic_name : '',
+  ]
+    .join(' ')
+    .toLowerCase()
+
+  return (
+    categories.includes('beverage-preparations') ||
+    categories.includes('instant-chocolate-powders') ||
+    categories.includes('cocoa-powder-for-beverages') ||
+    categories.includes('instant-beverages') ||
+    categories.includes('chocolate powder') ||
+    categories.includes('drinking chocolate')
+  )
+}
+
+/**
  * Clamps macro values to valid physical range: 0 <= macro <= 100g per 100g.
  */
 export function clampMacro(val: number): number {
@@ -79,20 +109,34 @@ export function clampCalories(val: number): number {
 export function extractMacroValue(
   nutriments: Record<string, unknown>,
   macroKey: string,
-  servingQuantity?: number
+  servingQuantity?: number,
+  options?: { isReconstituted?: boolean }
 ): number {
   const keysToCheck = macroKey === 'fiber' ? ['fiber', 'fibre'] : [macroKey]
 
-  // Priority 1: ${K}_100g
+  // Priority 1: ${K}_100g (standard dry base per-100g)
   for (const k of keysToCheck) {
     const val = parseNutrientValue(nutriments[`${k}_100g`])
     if (val > 0) return clampMacro(val)
   }
 
-  // Priority 2: ${K}_prepared_100g
-  for (const k of keysToCheck) {
-    const val = parseNutrientValue(nutriments[`${k}_prepared_100g`])
-    if (val > 0) return clampMacro(val)
+  // Priority 1b: If reconstituted beverage, prioritize per-serving dry base over _prepared_100g
+  // Standard dry serving: nutriments[`${k}_serving`]
+  if (servingQuantity && servingQuantity > 0) {
+    for (const k of keysToCheck) {
+      const valDryServing = parseNutrientValue(nutriments[`${k}_serving`])
+      if (valDryServing > 0) {
+        return clampMacro((valDryServing / servingQuantity) * 100)
+      }
+    }
+  }
+
+  // Priority 2: ${K}_prepared_100g (only if NOT reconstituted beverage or no other dry indicator)
+  if (!options?.isReconstituted) {
+    for (const k of keysToCheck) {
+      const val = parseNutrientValue(nutriments[`${k}_prepared_100g`])
+      if (val > 0) return clampMacro(val)
+    }
   }
 
   // Priority 3: ${K}_value or bare key ${K}
@@ -113,6 +157,12 @@ export function extractMacroValue(
     }
   }
 
+  // Priority 4b: Fallback to _prepared_100g if nothing else was found
+  for (const k of keysToCheck) {
+    const val = parseNutrientValue(nutriments[`${k}_prepared_100g`])
+    if (val > 0) return clampMacro(val)
+  }
+
   // Priority 5: 0
   return 0
 }
@@ -120,6 +170,7 @@ export function extractMacroValue(
 /**
  * Extracts energy in kcal following the fallback hierarchy:
  * Priority 1: nutriments['energy-kcal_100g']
+ * Priority 1b: If reconstituted beverage, prioritize dry per-serving over _prepared_100g
  * Priority 2: nutriments['energy-kcal_prepared_100g']
  * Priority 3: nutriments['energy-kcal_value'] (or bare energy-kcal)
  * Priority 4: Convert nutriments['energy-kj_100g'] or nutriments['energy-kj_prepared_100g'] divided by 4.184
@@ -127,15 +178,26 @@ export function extractMacroValue(
  */
 export function extractEnergyKcal(
   nutriments: Record<string, unknown>,
-  servingQuantity?: number
+  servingQuantity?: number,
+  options?: { isReconstituted?: boolean }
 ): number {
   // Priority 1: energy-kcal_100g
   const p1 = parseNutrientValue(nutriments['energy-kcal_100g'])
   if (p1 > 0) return p1
 
-  // Priority 2: energy-kcal_prepared_100g
-  const p2 = parseNutrientValue(nutriments['energy-kcal_prepared_100g'])
-  if (p2 > 0) return p2
+  // Priority 1b: If reconstituted beverage, prioritize dry per-serving
+  if (servingQuantity && servingQuantity > 0) {
+    const dryServing = parseNutrientValue(nutriments['energy-kcal_serving'])
+    if (dryServing > 0) {
+      return (dryServing / servingQuantity) * 100
+    }
+  }
+
+  // Priority 2: energy-kcal_prepared_100g (only if not reconstituted)
+  if (!options?.isReconstituted) {
+    const p2 = parseNutrientValue(nutriments['energy-kcal_prepared_100g'])
+    if (p2 > 0) return p2
+  }
 
   // Priority 3: energy-kcal_value (or bare energy-kcal)
   const p3 = parseNutrientValue(nutriments['energy-kcal_value'] ?? nutriments['energy-kcal'])
@@ -144,9 +206,8 @@ export function extractEnergyKcal(
   // Priority 4: Convert energy-kj_100g or energy-kj_prepared_100g divided by 4.184
   const kj = parseNutrientValue(
     nutriments['energy-kj_100g'] ??
-    nutriments['energy-kj_prepared_100g'] ??
     nutriments['energy_100g'] ??
-    nutriments['energy_prepared_100g'] ??
+    (!options?.isReconstituted ? (nutriments['energy-kj_prepared_100g'] ?? nutriments['energy_prepared_100g']) : undefined) ??
     nutriments['energy']
   )
   if (kj > 0) return kj / 4.184
@@ -160,6 +221,10 @@ export function extractEnergyKcal(
       return (prepServing / servingQuantity) * 100
     }
   }
+
+  // Priority 5b: Fallback to energy-kcal_prepared_100g
+  const pPrepared = parseNutrientValue(nutriments['energy-kcal_prepared_100g'])
+  if (pPrepared > 0) return pPrepared
 
   return 0
 }
@@ -220,21 +285,58 @@ export function normalizeOffProduct(raw: any, options?: NormalizeOptions): Exter
   const rawServingQty = parseNutrientValue(raw.serving_quantity ?? raw.product?.serving_quantity)
   const servingQuantity = rawServingQty > 0 ? rawServingQty : (defaultServingG > 0 ? defaultServingG : undefined)
 
+  const isReconstituted = isReconstitutedBeverage(raw)
+
   // Protein
-  let protein = extractMacroValue(nutriments, 'proteins', servingQuantity)
+  let protein = extractMacroValue(nutriments, 'proteins', servingQuantity, { isReconstituted })
 
   // Carbs
-  let carbs = extractMacroValue(nutriments, 'carbohydrates', servingQuantity)
+  let carbs = extractMacroValue(nutriments, 'carbohydrates', servingQuantity, { isReconstituted })
 
   // Fat
-  let fat = extractMacroValue(nutriments, 'fat', servingQuantity)
+  let fat = extractMacroValue(nutriments, 'fat', servingQuantity, { isReconstituted })
 
   // Fibre
-  const fibreRaw = extractMacroValue(nutriments, 'fiber', servingQuantity)
+  const fibreRaw = extractMacroValue(nutriments, 'fiber', servingQuantity, { isReconstituted })
   const fibre = fibreRaw > 0 ? Math.round(fibreRaw * 10) / 10 : undefined
 
   // Calories: robust fallback hierarchy
-  let calories = extractEnergyKcal(nutriments, servingQuantity)
+  let calories = extractEnergyKcal(nutriments, servingQuantity, { isReconstituted })
+
+  // Sanity Guard Against Reconstituted Densities:
+  // If energy-kcal > 600 per 100g or protein > 40g on a non-protein-supplement cocoa powder / dry mix,
+  // fall back to per-serving calculation using the dry powder weight (deducting reconstituted liquid if necessary)
+  const isProteinSupplement =
+    (name + ' ' + (raw.categories || '') + ' ' + (raw.categories_tags?.join(' ') || '')).toLowerCase().includes('protein') &&
+    !(name + ' ' + (raw.categories || '')).toLowerCase().includes('hot chocolate')
+
+  const isCocoaOrPowder =
+    isReconstituted ||
+    (name + ' ' + (raw.categories || '') + ' ' + (raw.categories_tags?.join(' ') || '')).toLowerCase().includes('cocoa') ||
+    (name + ' ' + (raw.categories || '') + ' ' + (raw.categories_tags?.join(' ') || '')).toLowerCase().includes('chocolate')
+
+  if ((calories > 600 || protein > 40) && isCocoaOrPowder && !isProteinSupplement && servingQuantity && servingQuantity > 0) {
+    const prepKcalServing = parseNutrientValue(nutriments['energy-kcal_prepared_serving'] ?? nutriments['energy-kcal_serving'])
+    const prepProteinServing = parseNutrientValue(nutriments['proteins_prepared_serving'] ?? nutriments['proteins_serving'])
+    const prepCarbsServing = parseNutrientValue(nutriments['carbohydrates_prepared_serving'] ?? nutriments['carbohydrates_serving'])
+    const prepFatServing = parseNutrientValue(nutriments['fat_prepared_serving'] ?? nutriments['fat_serving'])
+
+    // If prepared with milk (e.g. 200ml semi-skimmed milk contains ~95.2 kcal, 6.74g protein, 9.4g carbs, 3.4g fat)
+    if (prepProteinServing >= 6.74 && prepKcalServing >= 95.2) {
+      const dryKcal = Math.max(0, prepKcalServing - 95.2)
+      const dryProtein = Math.max(0, prepProteinServing - 6.74)
+      const dryCarbs = Math.max(0, prepCarbsServing - 9.4)
+      const dryFat = Math.max(0, prepFatServing - 3.4)
+
+      calories = (dryKcal / servingQuantity) * 100
+      protein = (dryProtein / servingQuantity) * 100
+      if (dryCarbs > 0) carbs = (dryCarbs / servingQuantity) * 100
+      if (dryFat > 0) fat = (dryFat / servingQuantity) * 100
+    } else if (prepKcalServing > 0) {
+      calories = (prepKcalServing / servingQuantity) * 100
+      protein = (prepProteinServing / servingQuantity) * 100
+    }
+  }
 
   if (calories === 0) {
     // Estimate from macros if calories are 0 but macros are present (4-4-9 rule)
