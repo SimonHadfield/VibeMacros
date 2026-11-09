@@ -11,6 +11,9 @@
     "preview:lan": "next dev -H 0.0.0.0 -p 3000"
   },
   "dependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/cli": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
     "framer-motion": "^11.0.0",
     "html5-qrcode": "^2.3.8",
     "next": "^14.2.0",
