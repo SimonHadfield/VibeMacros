@@ -8,13 +8,20 @@
 
 export interface ExternalFoodItem {
   name: string
+  product_name?: string
   brand?: string
   calories_per_100g: number
+  calories?: number
   protein_per_100g: number
+  protein?: number
   carbs_per_100g: number
+  carbs?: number
   fat_per_100g: number
+  fat?: number
   fibre_per_100g?: number
+  fiber?: number
   default_serving_g?: number
+  serving_size?: number
   serving_label?: string
   barcode?: string
   source: 'open_food_facts'
@@ -48,6 +55,15 @@ export function parseNutrientValue(val: unknown): number {
 export function clampMacro(val: number): number {
   if (isNaN(val) || val < 0) return 0
   if (val > 100) return 100
+  return val
+}
+
+/**
+ * Clamps calorie values to valid physical range: 0 <= calories <= 900 kcal per 100g.
+ */
+export function clampCalories(val: number): number {
+  if (isNaN(val) || val < 0) return 0
+  if (val > 900) return 900
   return val
 }
 
@@ -179,10 +195,14 @@ export function parseServingGrams(
   return { grams, label }
 }
 
+export interface NormalizeOptions {
+  clampToPhysicalLimits?: boolean
+}
+
 /**
  * Normalizes raw Open Food Facts product JSON to a clean ExternalFoodItem.
  */
-export function normalizeOffProduct(raw: any): ExternalFoodItem | null {
+export function normalizeOffProduct(raw: any, options?: NormalizeOptions): ExternalFoodItem | null {
   if (!raw || typeof raw !== 'object') return null
 
   const name = (raw.product_name || raw.product_name_en || raw.generic_name || '').trim()
@@ -201,13 +221,13 @@ export function normalizeOffProduct(raw: any): ExternalFoodItem | null {
   const servingQuantity = rawServingQty > 0 ? rawServingQty : (defaultServingG > 0 ? defaultServingG : undefined)
 
   // Protein
-  const protein = extractMacroValue(nutriments, 'proteins', servingQuantity)
+  let protein = extractMacroValue(nutriments, 'proteins', servingQuantity)
 
   // Carbs
-  const carbs = extractMacroValue(nutriments, 'carbohydrates', servingQuantity)
+  let carbs = extractMacroValue(nutriments, 'carbohydrates', servingQuantity)
 
   // Fat
-  const fat = extractMacroValue(nutriments, 'fat', servingQuantity)
+  let fat = extractMacroValue(nutriments, 'fat', servingQuantity)
 
   // Fibre
   const fibreRaw = extractMacroValue(nutriments, 'fiber', servingQuantity)
@@ -221,20 +241,49 @@ export function normalizeOffProduct(raw: any): ExternalFoodItem | null {
     calories = Math.round(protein * 4 + carbs * 4 + fat * 9)
   }
 
+  // Physical bounds & conservation law enforcement when requested
+  if (options?.clampToPhysicalLimits) {
+    calories = clampCalories(calories)
+    const sum = protein + carbs + fat
+    if (sum > 105) {
+      const scale = 100 / sum
+      protein = Math.round(protein * scale * 10) / 10
+      carbs = Math.round(carbs * scale * 10) / 10
+      fat = Math.round(fat * scale * 10) / 10
+    }
+  }
+
+  const finalCalories = Math.round(calories * 10) / 10
+  const finalProtein = Math.round(protein * 10) / 10
+  const finalCarbs = Math.round(carbs * 10) / 10
+  const finalFat = Math.round(fat * 10) / 10
+
   return {
     name,
+    product_name:      name,
     brand,
-    calories_per_100g: Math.round(calories * 10) / 10,
-    protein_per_100g:  Math.round(protein * 10) / 10,
-    carbs_per_100g:    Math.round(carbs * 10) / 10,
-    fat_per_100g:      Math.round(fat * 10) / 10,
+    calories_per_100g: finalCalories,
+    calories:          finalCalories,
+    protein_per_100g:  finalProtein,
+    protein:           finalProtein,
+    carbs_per_100g:    finalCarbs,
+    carbs:             finalCarbs,
+    fat_per_100g:      finalFat,
+    fat:               finalFat,
     fibre_per_100g:    fibre,
+    fiber:             fibre,
     default_serving_g: defaultServingG,
+    serving_size:      defaultServingG,
     serving_label:     servingLabel,
     barcode:           code,
     source:            'open_food_facts',
   }
 }
+
+/**
+ * Convenient alias for normalizeOffProduct
+ */
+export const normalizeFoodItem = normalizeOffProduct
 
 /**
  * Fetch a single product by barcode from Open Food Facts.
@@ -330,4 +379,21 @@ export async function searchOpenFoodFacts(
 
   return []
 }
+
+/**
+ * Open Food Facts client and parsing toolkit namespace export
+ */
+export const openFoodFacts = {
+  parseNutrientValue,
+  clampMacro,
+  clampCalories,
+  extractMacroValue,
+  extractEnergyKcal,
+  parseServingGrams,
+  normalizeOffProduct,
+  normalizeFoodItem,
+  fetchProductByBarcode,
+  searchOpenFoodFacts,
+}
+
 

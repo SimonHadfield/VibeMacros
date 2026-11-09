@@ -1,6 +1,6 @@
 # VibeMacros — Comprehensive Testing Guide
 
-> **Current Test Count:** 106 automated tests (5 suites)  
+> **Current Test Count:** 109 automated tests (6 suites)  
 > **Test Runner:** Jest + `ts-jest`  
 > **Status:** All Passing ✅  
 
@@ -45,6 +45,12 @@ Run all unit and integration tests from the project root (`a:\dev\VibeMacros`):
 # Run all test suites
 npm test
 
+# Run real-world batch integration test against live Open Food Facts API (100 products)
+npm run test:batch
+
+# Run batch test with custom batch size
+BATCH_SIZE=500 npm run test:batch
+
 # Run a specific test suite
 npx jest tests/unit/open-food-facts.test.ts
 npx jest tests/unit/ema.test.ts
@@ -60,9 +66,10 @@ npx jest tests/integration/v2-smoke.test.ts
 | `tests/unit/open-food-facts.test.ts` | 34 | External Food API & Parser | Barcode lookup, text search, nutrient normalizer, prepared powder fallback hierarchy (Cadbury 5034660021582), per-serving scaling, macro clamping safeguards, kJ-to-kcal conversion, 4-4-9 macro fallback, serving size parser, and invalid barcode rejection. |
 | `tests/unit/ema.test.ts` | 20 | Trend Weight Smoothing | EMA alpha formula ($\alpha = 2 / (\text{span} + 1)$), 7-day default span, 14-day cycle smoothing expansion, delta calculations, 7-day rolling weight averages. |
 | `tests/unit/macros.test.ts` | 30 | Protein & Energy Math | Protein goal calculations (`g/kg`, `g/lb`, `fixed_grams`), remaining vs consumed progress, training/rest macro selector, FFMI calculation & natural limits, Mifflin-St Jeor BMR, static TDEE. |
+| `tests/integration/open-food-facts-batch.test.ts` | 3 | Real-World Batch Ingestion & Macro Validation | Dynamic harvester querying 100+ live Open Food Facts payloads across beverages, snacks, breakfast, dairy, ready-meals. Validates basic identity, macro bounds ($0 \le \text{macro} \le 100$), physical conservation law ($P+C+F \le 105$), zero-macro safety, Atwater calorie consistency, and prints an audit report. |
 | `tests/integration/v1-smoke.test.ts` | 14 | V1 Athlete Journeys | End-to-end simulated flows: male morning routine, female cycle water absorption, tap-to-toggle view switching, bulk phase body composition, partner dashboard privacy boundaries. |
 | `tests/integration/v2-smoke.test.ts` | 8 | V2 Enhancements | 8 unique theme hex checks, training day null safety, quick-add edit guards (preventing corrupted scaling), auth refresh after settings save, ISO date safety. |
-| **Total** | **106** | **Zero Failures** | Fully passing. |
+| **Total** | **109** | **Zero Failures** | Fully passing. |
 
 ---
 
