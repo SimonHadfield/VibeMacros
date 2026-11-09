@@ -43,6 +43,112 @@ export function parseNutrientValue(val: unknown): number {
 }
 
 /**
+ * Clamps macro values to valid physical range: 0 <= macro <= 100g per 100g.
+ */
+export function clampMacro(val: number): number {
+  if (isNaN(val) || val < 0) return 0
+  if (val > 100) return 100
+  return val
+}
+
+/**
+ * Extracts a macronutrient value per 100g following the fallback hierarchy:
+ * 1. nutriments[`${key}_100g`]
+ * 2. nutriments[`${key}_prepared_100g`]
+ * 3. nutriments[`${key}_value`] (or bare key)
+ * 4. Per-serving scaling: (nutriments[`${key}_prepared_serving`] / servingQuantity) * 100
+ * 5. 0
+ * Clamps result to [0, 100].
+ */
+export function extractMacroValue(
+  nutriments: Record<string, unknown>,
+  macroKey: string,
+  servingQuantity?: number
+): number {
+  const keysToCheck = macroKey === 'fiber' ? ['fiber', 'fibre'] : [macroKey]
+
+  // Priority 1: ${K}_100g
+  for (const k of keysToCheck) {
+    const val = parseNutrientValue(nutriments[`${k}_100g`])
+    if (val > 0) return clampMacro(val)
+  }
+
+  // Priority 2: ${K}_prepared_100g
+  for (const k of keysToCheck) {
+    const val = parseNutrientValue(nutriments[`${k}_prepared_100g`])
+    if (val > 0) return clampMacro(val)
+  }
+
+  // Priority 3: ${K}_value or bare key ${K}
+  for (const k of keysToCheck) {
+    const val = parseNutrientValue(nutriments[`${k}_value`] ?? nutriments[k])
+    if (val > 0) return clampMacro(val)
+  }
+
+  // Priority 4: Per-serving scaling: (nutriments[${K}_prepared_serving] / servingQuantity) * 100
+  if (servingQuantity && servingQuantity > 0) {
+    for (const k of keysToCheck) {
+      const valServing = parseNutrientValue(
+        nutriments[`${k}_prepared_serving`] ?? nutriments[`${k}_serving`]
+      )
+      if (valServing > 0) {
+        return clampMacro((valServing / servingQuantity) * 100)
+      }
+    }
+  }
+
+  // Priority 5: 0
+  return 0
+}
+
+/**
+ * Extracts energy in kcal following the fallback hierarchy:
+ * Priority 1: nutriments['energy-kcal_100g']
+ * Priority 2: nutriments['energy-kcal_prepared_100g']
+ * Priority 3: nutriments['energy-kcal_value'] (or bare energy-kcal)
+ * Priority 4: Convert nutriments['energy-kj_100g'] or nutriments['energy-kj_prepared_100g'] divided by 4.184
+ * Priority 5: Derive from per-serving: (nutriments['energy-kcal_prepared_serving'] / servingQuantity) * 100
+ */
+export function extractEnergyKcal(
+  nutriments: Record<string, unknown>,
+  servingQuantity?: number
+): number {
+  // Priority 1: energy-kcal_100g
+  const p1 = parseNutrientValue(nutriments['energy-kcal_100g'])
+  if (p1 > 0) return p1
+
+  // Priority 2: energy-kcal_prepared_100g
+  const p2 = parseNutrientValue(nutriments['energy-kcal_prepared_100g'])
+  if (p2 > 0) return p2
+
+  // Priority 3: energy-kcal_value (or bare energy-kcal)
+  const p3 = parseNutrientValue(nutriments['energy-kcal_value'] ?? nutriments['energy-kcal'])
+  if (p3 > 0) return p3
+
+  // Priority 4: Convert energy-kj_100g or energy-kj_prepared_100g divided by 4.184
+  const kj = parseNutrientValue(
+    nutriments['energy-kj_100g'] ??
+    nutriments['energy-kj_prepared_100g'] ??
+    nutriments['energy_100g'] ??
+    nutriments['energy_prepared_100g'] ??
+    nutriments['energy']
+  )
+  if (kj > 0) return kj / 4.184
+
+  // Priority 5: Derive from per-serving: (energy-kcal_prepared_serving / servingQuantity) * 100
+  if (servingQuantity && servingQuantity > 0) {
+    const prepServing = parseNutrientValue(
+      nutriments['energy-kcal_prepared_serving'] ?? nutriments['energy-kcal_serving']
+    )
+    if (prepServing > 0) {
+      return (prepServing / servingQuantity) * 100
+    }
+  }
+
+  return 0
+}
+
+/**
  * Extract serving size in grams from Open Food Facts serving strings or quantity.
  * Examples: "30g", "1 bar (45 g)", "250 ml", "1 scoop (32g)"
  */
@@ -86,52 +192,34 @@ export function normalizeOffProduct(raw: any): ExternalFoodItem | null {
   const code = raw.code ? String(raw.code).trim() : undefined
   const nutriments = raw.nutriments || {}
 
-  // Protein
-  const protein = parseNutrientValue(
-    nutriments['proteins_100g'] ?? nutriments['proteins'] ?? nutriments['proteins_value']
-  )
-
-  // Carbs
-  const carbs = parseNutrientValue(
-    nutriments['carbohydrates_100g'] ?? nutriments['carbohydrates'] ?? nutriments['carbohydrates_value']
-  )
-
-  // Fat
-  const fat = parseNutrientValue(
-    nutriments['fat_100g'] ?? nutriments['fat'] ?? nutriments['fat_value']
-  )
-
-  // Fibre
-  const fibreRaw = parseNutrientValue(
-    nutriments['fiber_100g'] ?? nutriments['fiber'] ?? nutriments['fiber_value']
-  )
-  const fibre = fibreRaw > 0 ? Math.round(fibreRaw * 10) / 10 : undefined
-
-  // Calories: check energy-kcal_100g first, then energy-kcal, then convert from energy-kj (kJ / 4.184)
-  let calories = parseNutrientValue(
-    nutriments['energy-kcal_100g'] ??
-    nutriments['energy-kcal'] ??
-    nutriments['energy-kcal_value']
-  )
-
-  if (calories === 0) {
-    const kj = parseNutrientValue(
-      nutriments['energy_100g'] ??
-      nutriments['energy-kj_100g'] ??
-      nutriments['energy']
-    )
-    if (kj > 0) {
-      calories = Math.round(kj / 4.184)
-    } else {
-      // Estimate from macros if calories are 0 but macros are present (4-4-9 rule)
-      calories = Math.round(protein * 4 + carbs * 4 + fat * 9)
-    }
-  }
-
   const { grams: defaultServingG, label: servingLabel } = parseServingGrams(
     raw.serving_quantity,
     raw.serving_size
   )
+
+  const rawServingQty = parseNutrientValue(raw.serving_quantity ?? raw.product?.serving_quantity)
+  const servingQuantity = rawServingQty > 0 ? rawServingQty : (defaultServingG > 0 ? defaultServingG : undefined)
+
+  // Protein
+  const protein = extractMacroValue(nutriments, 'proteins', servingQuantity)
+
+  // Carbs
+  const carbs = extractMacroValue(nutriments, 'carbohydrates', servingQuantity)
+
+  // Fat
+  const fat = extractMacroValue(nutriments, 'fat', servingQuantity)
+
+  // Fibre
+  const fibreRaw = extractMacroValue(nutriments, 'fiber', servingQuantity)
+  const fibre = fibreRaw > 0 ? Math.round(fibreRaw * 10) / 10 : undefined
+
+  // Calories: robust fallback hierarchy
+  let calories = extractEnergyKcal(nutriments, servingQuantity)
+
+  if (calories === 0) {
+    // Estimate from macros if calories are 0 but macros are present (4-4-9 rule)
+    calories = Math.round(protein * 4 + carbs * 4 + fat * 9)
+  }
 
   return {
     name,

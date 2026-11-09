@@ -9,6 +9,9 @@ import {
   normalizeOffProduct,
   fetchProductByBarcode,
   searchOpenFoodFacts,
+  clampMacro,
+  extractMacroValue,
+  extractEnergyKcal,
 } from '../../frontend/src/lib/open-food-facts'
 
 describe('Open Food Facts: Nutrient parser', () => {
@@ -119,11 +122,239 @@ describe('Open Food Facts: Product normalizer', () => {
     expect(item?.calories_per_100g).toBe(337)
   })
 
+  it('normalizes prepared powders (Cadbury Hot Chocolate 5034660021582) using _prepared_100g and clamps carbs', () => {
+    // Exact Cadbury 5034660021582 Open Food Facts JSON payload structure
+    const cadburyRaw = {
+      code: '5034660021582',
+      product_name: 'Hot Chocolate Powder',
+      brands: 'Cadbury',
+      serving_quantity: 18,
+      serving_size: '18g',
+      nutriments: {
+        carbohydrates_prepared: 133.333333333333,
+        carbohydrates_prepared_100g: 133.333333333333,
+        carbohydrates_prepared_serving: 24,
+        carbohydrates_prepared_value: 133.333333333333,
+        carbohydrates_unit: 'g',
+        'energy-kcal_prepared': 933.333333333333,
+        'energy-kcal_prepared_100g': 933.333333333333,
+        'energy-kcal_prepared_serving': 168,
+        'energy-kcal_prepared_value': 933.333333333333,
+        'energy-kcal_unit': 'kcal',
+        'energy-kj_prepared': 3944.44444444444,
+        'energy-kj_prepared_100g': 3944.44444444444,
+        'energy-kj_prepared_serving': 710,
+        'energy-kj_prepared_value': 3944.44444444444,
+        'energy-kj_unit': 'kJ',
+        energy_prepared: 3944.44444444444,
+        energy_prepared_100g: 3944.44444444444,
+        energy_prepared_serving: 710,
+        energy_prepared_value: 3944.44444444444,
+        energy_unit: 'kJ',
+        fat_prepared: 22.7777777777778,
+        fat_prepared_100g: 22.7777777777778,
+        fat_prepared_serving: 4.1,
+        fat_prepared_value: 22.7777777777778,
+        fat_unit: 'g',
+        fiber_prepared: 9.44444444444444,
+        fiber_prepared_100g: 9.44444444444444,
+        fiber_prepared_serving: 1.7,
+        fiber_prepared_value: 9.44444444444444,
+        fiber_unit: 'g',
+        proteins_prepared: 43.8888888888889,
+        proteins_prepared_100g: 43.8888888888889,
+        proteins_prepared_serving: 7.9,
+        proteins_prepared_value: 43.8888888888889,
+        proteins_unit: 'g',
+        'saturated-fat_prepared': 15,
+        'saturated-fat_prepared_100g': 15,
+        'saturated-fat_prepared_serving': 2.7,
+        'saturated-fat_prepared_value': 15,
+        'saturated-fat_unit': 'g',
+      },
+    }
+
+    const item = normalizeOffProduct(cadburyRaw)
+    expect(item).not.toBeNull()
+    expect(item?.name).toBe('Hot Chocolate Powder')
+    expect(item?.brand).toBe('Cadbury')
+    expect(item?.barcode).toBe('5034660021582')
+    // Energy: 933.333333333333 rounded to 1 decimal place
+    expect(item?.calories_per_100g).toBe(933.3)
+    // Protein: 43.8888888888889 -> 43.9g
+    expect(item?.protein_per_100g).toBe(43.9)
+    // Carbs: 133.333333333333 clamped to 100g sanity upper bound
+    expect(item?.carbs_per_100g).toBe(100)
+    // Fat: 22.7777777777778 -> 22.8g
+    expect(item?.fat_per_100g).toBe(22.8)
+    // Fiber: 9.44444444444444 -> 9.4g
+    expect(item?.fibre_per_100g).toBe(9.4)
+    expect(item?.default_serving_g).toBe(18)
+    expect(item?.serving_label).toBe('18g')
+    expect(item?.source).toBe('open_food_facts')
+  })
+
+  it('derives values from per-serving fields when _100g and _prepared_100g are missing', () => {
+    const raw = {
+      product_name: 'Protein Shake Powder',
+      serving_quantity: 25,
+      serving_size: '25g',
+      nutriments: {
+        'energy-kcal_prepared_serving': 100, // 100 kcal / 25g * 100 = 400 kcal/100g
+        proteins_prepared_serving: 20,       // 20g / 25g * 100 = 80g/100g
+        carbohydrates_prepared_serving: 2,   // 2g / 25g * 100 = 8g/100g
+        fat_prepared_serving: 1.5,           // 1.5g / 25g * 100 = 6g/100g
+        fiber_prepared_serving: 1,           // 1g / 25g * 100 = 4g/100g
+      },
+    }
+
+    const item = normalizeOffProduct(raw)
+    expect(item).not.toBeNull()
+    expect(item?.calories_per_100g).toBe(400)
+    expect(item?.protein_per_100g).toBe(80)
+    expect(item?.carbs_per_100g).toBe(8)
+    expect(item?.fat_per_100g).toBe(6)
+    expect(item?.fibre_per_100g).toBe(4)
+  })
+
   it('returns null if product name is completely missing', () => {
     const raw = {
       nutriments: { proteins_100g: 20 },
     }
     expect(normalizeOffProduct(raw)).toBeNull()
+  })
+})
+
+describe('Open Food Facts: clampMacro safeguard', () => {
+  it('clamps values greater than 100 to 100', () => {
+    expect(clampMacro(133.33)).toBe(100)
+    expect(clampMacro(100.1)).toBe(100)
+  })
+
+  it('clamps negative values to 0', () => {
+    expect(clampMacro(-5)).toBe(0)
+    expect(clampMacro(-0.01)).toBe(0)
+  })
+
+  it('clamps NaN to 0', () => {
+    expect(clampMacro(NaN)).toBe(0)
+  })
+
+  it('preserves valid macro numbers between 0 and 100', () => {
+    expect(clampMacro(0)).toBe(0)
+    expect(clampMacro(43.88)).toBe(43.88)
+    expect(clampMacro(100)).toBe(100)
+  })
+})
+
+describe('Open Food Facts: Energy fallback hierarchy', () => {
+  it('Priority 1: prefers energy-kcal_100g over all others', () => {
+    const nutriments = {
+      'energy-kcal_100g': 250,
+      'energy-kcal_prepared_100g': 300,
+      'energy-kcal_value': 350,
+      'energy-kj_100g': 1673.6,
+      'energy-kcal_prepared_serving': 50,
+    }
+    expect(extractEnergyKcal(nutriments, 20)).toBe(250)
+  })
+
+  it('Priority 2: falls back to energy-kcal_prepared_100g', () => {
+    const nutriments = {
+      'energy-kcal_prepared_100g': 300,
+      'energy-kcal_value': 350,
+      'energy-kj_100g': 1673.6,
+      'energy-kcal_prepared_serving': 50,
+    }
+    expect(extractEnergyKcal(nutriments, 20)).toBe(300)
+  })
+
+  it('Priority 3: falls back to energy-kcal_value', () => {
+    const nutriments = {
+      'energy-kcal_value': 350,
+      'energy-kj_100g': 1673.6,
+      'energy-kcal_prepared_serving': 50,
+    }
+    expect(extractEnergyKcal(nutriments, 20)).toBe(350)
+  })
+
+  it('Priority 4: converts energy-kj_100g or energy-kj_prepared_100g divided by 4.184', () => {
+    const nutriments1 = {
+      'energy-kj_100g': 418.4,
+      'energy-kcal_prepared_serving': 50,
+    }
+    expect(extractEnergyKcal(nutriments1, 20)).toBeCloseTo(100, 1)
+
+    const nutriments2 = {
+      'energy-kj_prepared_100g': 836.8,
+    }
+    expect(extractEnergyKcal(nutriments2, 20)).toBeCloseTo(200, 1)
+  })
+
+  it('Priority 5: derives from per-serving energy-kcal_prepared_serving and serving_quantity', () => {
+    const nutriments = {
+      'energy-kcal_prepared_serving': 60,
+    }
+    // 60 kcal / 20g * 100 = 300 kcal/100g
+    expect(extractEnergyKcal(nutriments, 20)).toBe(300)
+  })
+
+  it('returns 0 if no energy fields or serving quantity present', () => {
+    expect(extractEnergyKcal({}, 20)).toBe(0)
+    expect(extractEnergyKcal({ 'energy-kcal_prepared_serving': 50 }, 0)).toBe(0)
+  })
+})
+
+describe('Open Food Facts: Macro keys fallback hierarchy', () => {
+  it('Priority 1: prefers ${K}_100g', () => {
+    const nutriments = {
+      proteins_100g: 25,
+      proteins_prepared_100g: 30,
+      proteins_value: 35,
+      proteins_prepared_serving: 10,
+    }
+    expect(extractMacroValue(nutriments, 'proteins', 20)).toBe(25)
+  })
+
+  it('Priority 2: falls back to ${K}_prepared_100g', () => {
+    const nutriments = {
+      proteins_prepared_100g: 30,
+      proteins_value: 35,
+      proteins_prepared_serving: 10,
+    }
+    expect(extractMacroValue(nutriments, 'proteins', 20)).toBe(30)
+  })
+
+  it('Priority 3: falls back to ${K}_value', () => {
+    const nutriments = {
+      proteins_value: 35,
+      proteins_prepared_serving: 10,
+    }
+    expect(extractMacroValue(nutriments, 'proteins', 20)).toBe(35)
+  })
+
+  it('Priority 4: falls back to per-serving scaling and clamps to 100', () => {
+    const nutriments = {
+      carbohydrates_prepared_serving: 24,
+    }
+    // 24 / 18 * 100 = 133.33 -> clamped to 100
+    expect(extractMacroValue(nutriments, 'carbohydrates', 18)).toBe(100)
+  })
+
+  it('handles fiber / fibre field spellings correctly', () => {
+    const nutrimentsUk = {
+      fibre_100g: 5.5,
+    }
+    expect(extractMacroValue(nutrimentsUk, 'fiber', 20)).toBe(5.5)
+
+    const nutrimentsUkPrepared = {
+      fibre_prepared_100g: 4.2,
+    }
+    expect(extractMacroValue(nutrimentsUkPrepared, 'fiber', 20)).toBe(4.2)
+  })
+
+  it('Priority 5: falls back to 0', () => {
+    expect(extractMacroValue({}, 'fat', 20)).toBe(0)
   })
 })
 

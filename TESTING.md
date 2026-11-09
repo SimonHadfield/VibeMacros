@@ -1,6 +1,6 @@
 # VibeMacros — Comprehensive Testing Guide
 
-> **Current Test Count:** 88 automated tests (5 suites)  
+> **Current Test Count:** 106 automated tests (5 suites)  
 > **Test Runner:** Jest + `ts-jest`  
 > **Status:** All Passing ✅  
 
@@ -57,12 +57,12 @@ npx jest tests/integration/v2-smoke.test.ts
 
 | Test File | Tests | Focus Area | What It Verifies |
 |:---|:---:|:---|:---|
-| `tests/unit/open-food-facts.test.ts` | 16 | External Food API & Parser | Barcode lookup, text search, nutrient normalizer, kJ-to-kcal conversion, 4-4-9 macro fallback, serving size parser, and invalid barcode rejection. |
+| `tests/unit/open-food-facts.test.ts` | 34 | External Food API & Parser | Barcode lookup, text search, nutrient normalizer, prepared powder fallback hierarchy (Cadbury 5034660021582), per-serving scaling, macro clamping safeguards, kJ-to-kcal conversion, 4-4-9 macro fallback, serving size parser, and invalid barcode rejection. |
 | `tests/unit/ema.test.ts` | 20 | Trend Weight Smoothing | EMA alpha formula ($\alpha = 2 / (\text{span} + 1)$), 7-day default span, 14-day cycle smoothing expansion, delta calculations, 7-day rolling weight averages. |
 | `tests/unit/macros.test.ts` | 30 | Protein & Energy Math | Protein goal calculations (`g/kg`, `g/lb`, `fixed_grams`), remaining vs consumed progress, training/rest macro selector, FFMI calculation & natural limits, Mifflin-St Jeor BMR, static TDEE. |
 | `tests/integration/v1-smoke.test.ts` | 14 | V1 Athlete Journeys | End-to-end simulated flows: male morning routine, female cycle water absorption, tap-to-toggle view switching, bulk phase body composition, partner dashboard privacy boundaries. |
 | `tests/integration/v2-smoke.test.ts` | 8 | V2 Enhancements | 8 unique theme hex checks, training day null safety, quick-add edit guards (preventing corrupted scaling), auth refresh after settings save, ISO date safety. |
-| **Total** | **88** | **Zero Failures** | Fully passing. |
+| **Total** | **106** | **Zero Failures** | Fully passing. |
 
 ---
 
