@@ -21,12 +21,14 @@ function todayDateString(): string {
   return `${y}-${m}-${day}`
 }
 
-export function usePhase(): UsePhaseResult {
+export function usePhase(targetDate?: string): UsePhaseResult {
   const { user } = useAuth()
   const [activePhase, setActivePhase] = useState<Phase | null>(null)
   const [trainingDay, setTrainingDay] = useState<TrainingDay | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  const selectedDate = targetDate ?? todayDateString()
 
   useEffect(() => {
     if (!user) {
@@ -37,7 +39,6 @@ export function usePhase(): UsePhaseResult {
     let cancelled = false
 
     const fetchData = async () => {
-      const today = todayDateString()
       try {
         setIsLoading(true)
         setError(null)
@@ -50,11 +51,11 @@ export function usePhase(): UsePhaseResult {
 
         try {
           const td = await pb.collection('training_days').getFirstListItem(
-            `user = "${user.id}" && date >= "${today} 00:00:00" && date <= "${today} 23:59:59"`
+            `user = "${user.id}" && date >= "${selectedDate} 00:00:00" && date <= "${selectedDate} 23:59:59"`
           )
           if (!cancelled) setTrainingDay(td as TrainingDay)
         } catch {
-          // No training_day record for today yet — default to rest
+          // No training_day record for target date yet — default to rest
           if (!cancelled) setTrainingDay(null)
         }
       } catch (err) {
@@ -70,11 +71,10 @@ export function usePhase(): UsePhaseResult {
     return () => {
       cancelled = true
     }
-  }, [user])
+  }, [user, selectedDate])
 
   const toggleTrainingDay = useCallback(async (): Promise<void> => {
     if (!user) return
-    const today = todayDateString()
     const newIsTraining = !(trainingDay?.is_training ?? false)
 
     if (trainingDay) {
@@ -85,13 +85,13 @@ export function usePhase(): UsePhaseResult {
     } else {
       const created = await pb.collection('training_days').create({
         user: user.id,
-        date: today,
+        date: selectedDate,
         is_training: newIsTraining,
         ...(activePhase ? { phase: activePhase.id } : {}),
       })
       setTrainingDay(created as TrainingDay)
     }
-  }, [user, trainingDay, activePhase])
+  }, [user, trainingDay, activePhase, selectedDate])
 
   const isTrainingDay = trainingDay?.is_training ?? false
 

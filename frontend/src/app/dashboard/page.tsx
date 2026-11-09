@@ -33,15 +33,38 @@ function phaseToTargets(phase: Phase): PhaseTargets {
   }
 }
 
-function todayRange(): { start: string; end: string } {
-  const d = new Date()
+function formatDate(d: Date): string {
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function dateRange(dateStr: string): { start: string; end: string } {
   return {
-    start: `${y}-${m}-${day} 00:00:00`,
-    end:   `${y}-${m}-${day} 23:59:59`,
+    start: `${dateStr} 00:00:00`,
+    end:   `${dateStr} 23:59:59`,
   }
+}
+
+function formatDisplayDate(dateStr: string): string {
+  const todayStr = formatDate(new Date())
+  if (dateStr === todayStr) return 'Today'
+
+  const d = new Date(`${dateStr}T12:00:00`)
+  const yesterday = new Date()
+  yesterday.setDate(yesterday.getDate() - 1)
+  if (dateStr === formatDate(yesterday)) return 'Yesterday'
+
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  if (dateStr === formatDate(tomorrow)) return 'Tomorrow'
+
+  return d.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  })
 }
 
 const MEAL_SLOT_LABELS: Record<MealLog['meal_slot'], string> = {
@@ -85,8 +108,9 @@ function logPer100g(log: MealLog): { calories: number; protein_g: number; carbs_
 
 export default function DashboardPage() {
   const router = useRouter()
+  const [selectedDate, setSelectedDate] = useState<string>(() => formatDate(new Date()))
   const { user, isLoading: authLoading }                                          = useAuth()
-  const { activePhase, isTrainingDay, toggleTrainingDay, isLoading: phaseLoading } = usePhase()
+  const { activePhase, isTrainingDay, toggleTrainingDay, isLoading: phaseLoading } = usePhase(selectedDate)
   const { latestTrend, isLoading: trendLoading }                                  = useWeightTrend()
 
   const [mealLogs,        setMealLogs]        = useState<MealLog[]>([])
@@ -97,15 +121,22 @@ export default function DashboardPage() {
   } | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
+  const isToday = selectedDate === formatDate(new Date())
+
+  function shiftDate(days: number) {
+    const current = new Date(`${selectedDate}T12:00:00`)
+    current.setDate(current.getDate() + days)
+    setSelectedDate(formatDate(current))
+  }
+
   useEffect(() => {
     if (!authLoading && !user) router.push('/login')
   }, [authLoading, user, router])
 
-  // Stable fetch function — referenced by both the initial load and the
-  // real-time subscription so either can trigger a refresh
-  const refetchTodayLogs = useCallback(() => {
+  // Stable fetch function — queries meals for selectedDate
+  const refetchLogs = useCallback(() => {
     if (!user) return
-    const { start, end } = todayRange()
+    const { start, end } = dateRange(selectedDate)
     pb.collection('meal_logs')
       .getList(1, 200, {
         filter: `user = "${user.id}" && date >= "${start}" && date <= "${end}"`,
@@ -114,20 +145,20 @@ export default function DashboardPage() {
       })
       .then((result) => setMealLogs(result.items as MealLog[]))
       .finally(() => setLogsLoading(false))
-  }, [user])
+  }, [user, selectedDate])
 
   useEffect(() => {
     if (!user) return
     setLogsLoading(true)
-    refetchTodayLogs()
-  }, [user, refetchTodayLogs])
+    refetchLogs()
+  }, [user, refetchLogs])
 
   // Real-time subscription — re-fetch whenever any meal_log record changes
   useEffect(() => {
     if (!user) return
-    const unsub = pb.collection('meal_logs').subscribe('*', () => refetchTodayLogs())
+    const unsub = pb.collection('meal_logs').subscribe('*', () => refetchLogs())
     return () => { unsub.then((fn) => fn()) }
-  }, [user, refetchTodayLogs])
+  }, [user, refetchLogs])
 
   // ---------------------------------------------------------------------------
   // Edit / delete handlers
@@ -142,7 +173,7 @@ export default function DashboardPage() {
       await pb.collection('meal_logs').delete(id)
     } catch {
       // Server delete failed — revert by re-fetching
-      refetchTodayLogs()
+      refetchLogs()
     }
   }
 
@@ -158,7 +189,7 @@ export default function DashboardPage() {
       })
       setEditingLog(null)
       setOpenMenuId(null)
-      refetchTodayLogs()
+      refetchLogs()
       return
     }
 
@@ -176,7 +207,7 @@ export default function DashboardPage() {
     })
     setEditingLog(null)
     setOpenMenuId(null)
-    refetchTodayLogs()
+    refetchLogs()
   }
 
   // ---------------------------------------------------------------------------
@@ -221,7 +252,7 @@ export default function DashboardPage() {
       className="max-w-lg mx-auto px-4 py-6 pb-24"
     >
       {/* ── HEADER ── */}
-      <header className="flex items-start justify-between mb-6">
+      <header className="flex items-start justify-between mb-4">
         <div>
           <h1 style={{ color: 'var(--text-primary)' }} className="text-lg font-semibold leading-tight">
             {user.display_name}
@@ -255,6 +286,48 @@ export default function DashboardPage() {
           {isTrainingDay ? 'Training' : 'Rest'}
         </button>
       </header>
+
+      {/* ── DATE NAVIGATION ── */}
+      <div
+        style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+        className="rounded-2xl px-4 py-2.5 mb-4 flex items-center justify-between"
+      >
+        <button
+          onClick={() => shiftDate(-1)}
+          style={{ color: 'var(--text-primary)', backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border)' }}
+          className="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm transition-opacity active:opacity-70"
+          aria-label="Previous day"
+        >
+          &lt;
+        </button>
+
+        <div className="flex items-center gap-2">
+          <span style={{ color: 'var(--text-primary)' }} className="text-sm font-semibold">
+            {formatDisplayDate(selectedDate)}
+          </span>
+          <span style={{ color: 'var(--text-muted)' }} className="text-xs">
+            ({selectedDate})
+          </span>
+          {!isToday && (
+            <button
+              onClick={() => setSelectedDate(formatDate(new Date()))}
+              style={{ color: 'var(--accent)' }}
+              className="text-xs font-semibold ml-1 underline decoration-dotted"
+            >
+              Today
+            </button>
+          )}
+        </div>
+
+        <button
+          onClick={() => shiftDate(1)}
+          style={{ color: 'var(--text-primary)', backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border)' }}
+          className="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm transition-opacity active:opacity-70"
+          aria-label="Next day"
+        >
+          &gt;
+        </button>
+      </div>
 
       {/* ── MACRO CARDS ── */}
       {macroProgress ? (
@@ -345,13 +418,13 @@ export default function DashboardPage() {
         👥 Partner Dashboard
       </Link>
 
-      {/* ── TODAY'S MEALS ── */}
+      {/* ── MEALS ── */}
       <section>
         <h2
           style={{ color: 'var(--text-muted)' }}
           className="text-xs font-semibold uppercase tracking-widest mb-3"
         >
-          Today's Meals
+          {isToday ? "Today's Meals" : `Meals for ${formatDisplayDate(selectedDate)}`}
         </h2>
 
         {logsLoading ? (
@@ -363,7 +436,9 @@ export default function DashboardPage() {
             style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
             className="rounded-2xl p-5 text-sm text-center"
           >
-            No meals logged yet today — tap + Log Meal to start
+            {isToday
+              ? 'No meals logged yet today — tap + Log Meal to start'
+              : `No meals logged for ${formatDisplayDate(selectedDate)}`}
           </div>
         ) : (
           <div className="flex flex-col gap-4">
