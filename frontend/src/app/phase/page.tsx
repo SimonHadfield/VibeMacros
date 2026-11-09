@@ -40,6 +40,7 @@ interface PhaseForm {
   name: string
   phase_type: Phase['phase_type']
   start_date: string
+  separate_rest_targets: boolean
   train_calories: string
   train_protein_g: string
   train_carbs_g: string
@@ -68,6 +69,7 @@ function emptyPhaseForm(): PhaseForm {
     name: '',
     phase_type: 'bulk',
     start_date: todayDateString(),
+    separate_rest_targets: false,
     train_calories: '', train_protein_g: '', train_carbs_g: '', train_fat_g: '',
     rest_calories:  '', rest_protein_g:  '', rest_carbs_g:  '', rest_fat_g:  '',
     start_weight_kg: '', start_bf_pct: '', start_waist_cm: '', start_muscle_kg: '',
@@ -98,7 +100,7 @@ export default function PhasePage() {
     try {
       const result = await pb.collection('phases').getList(1, 1, {
         filter: `user = "${user.id}" && status = "active"`,
-        sort: '-created',
+        sort: '-start_date',
       })
       if (result.items.length > 0) {
         setActivePhase(result.items[0] as Phase)
@@ -130,13 +132,19 @@ export default function PhasePage() {
     if (!user) return
     const f = phaseForm
     if (!f.name.trim()) { setError('Phase name is required'); return }
-    if (!f.train_calories || !f.train_protein_g || !f.rest_calories || !f.rest_protein_g) {
-      setError('Calorie and protein targets are required for both day types')
+    if (!f.train_calories || !f.train_protein_g) {
+      setError('Calorie and protein targets are required')
+      return
+    }
+    if (f.separate_rest_targets && (!f.rest_calories || !f.rest_protein_g)) {
+      setError('Rest day calorie and protein targets are required when separate rest targets are enabled')
       return
     }
     setIsSubmitting(true)
     setError(null)
     try {
+      const restCal = f.separate_rest_targets ? parseNum(f.rest_calories) : parseNum(f.train_calories)
+      const restProt = f.separate_rest_targets ? parseNum(f.rest_protein_g) : parseNum(f.train_protein_g)
       const payload: Record<string, unknown> = {
         user: user.id,
         name: f.name.trim(),
@@ -145,13 +153,13 @@ export default function PhasePage() {
         start_date: `${f.start_date} 00:00:00`,
         train_calories:  parseNum(f.train_calories),
         train_protein_g: parseNum(f.train_protein_g),
-        rest_calories:   parseNum(f.rest_calories),
-        rest_protein_g:  parseNum(f.rest_protein_g),
+        rest_calories:   restCal,
+        rest_protein_g:  restProt,
       }
       const tc = parseOpt(f.train_carbs_g); if (tc !== undefined) payload.train_carbs_g = tc
       const tf = parseOpt(f.train_fat_g);   if (tf !== undefined) payload.train_fat_g   = tf
-      const rc = parseOpt(f.rest_carbs_g);  if (rc !== undefined) payload.rest_carbs_g  = rc
-      const rf = parseOpt(f.rest_fat_g);    if (rf !== undefined) payload.rest_fat_g    = rf
+      const rc = f.separate_rest_targets ? parseOpt(f.rest_carbs_g) : tc; if (rc !== undefined) payload.rest_carbs_g  = rc
+      const rf = f.separate_rest_targets ? parseOpt(f.rest_fat_g) : tf;   if (rf !== undefined) payload.rest_fat_g    = rf
       const sw = parseOpt(f.start_weight_kg); if (sw !== undefined) payload.start_weight_kg = sw
       const sb = parseOpt(f.start_bf_pct);    if (sb !== undefined) payload.start_bf_pct    = sb
       const sa = parseOpt(f.start_waist_cm);  if (sa !== undefined) payload.start_waist_cm  = sa
@@ -404,7 +412,7 @@ export default function PhasePage() {
             className="rounded-2xl p-5 flex flex-col gap-4"
           >
             <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-semibold">
-              Training Day Targets
+              {phaseForm.separate_rest_targets ? 'Training Day Targets' : 'Daily Macro Targets'}
             </p>
             {fieldProps('Calories', phaseForm.train_calories, (v) => setPhaseForm((f) => ({ ...f, train_calories: v })), true)}
             {fieldProps(
@@ -417,19 +425,52 @@ export default function PhasePage() {
             {fieldProps('Fat g', phaseForm.train_fat_g, (v) => setPhaseForm((f) => ({ ...f, train_fat_g: v })))}
           </div>
 
-          {/* Rest targets */}
+          {/* Optional separate rest-day target toggle */}
           <div
             style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-            className="rounded-2xl p-5 flex flex-col gap-4"
+            className="rounded-2xl p-5 flex items-center justify-between"
           >
-            <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-semibold">
-              Rest Day Targets
-            </p>
-            {fieldProps('Calories', phaseForm.rest_calories, (v) => setPhaseForm((f) => ({ ...f, rest_calories: v })), true)}
-            {fieldProps('Protein g', phaseForm.rest_protein_g, (v) => setPhaseForm((f) => ({ ...f, rest_protein_g: v })), true)}
-            {fieldProps('Carbs g', phaseForm.rest_carbs_g, (v) => setPhaseForm((f) => ({ ...f, rest_carbs_g: v })))}
-            {fieldProps('Fat g', phaseForm.rest_fat_g, (v) => setPhaseForm((f) => ({ ...f, rest_fat_g: v })))}
+            <div>
+              <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium">
+                Enable separate rest-day targets
+              </p>
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
+                Set different calorie and macro targets for rest days
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPhaseForm((f) => ({ ...f, separate_rest_targets: !f.separate_rest_targets }))}
+              style={
+                phaseForm.separate_rest_targets
+                  ? { backgroundColor: 'var(--accent)' }
+                  : { backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border)' }
+              }
+              className="relative w-11 h-6 rounded-full transition-all shrink-0 ml-4"
+              aria-label={phaseForm.separate_rest_targets ? 'Disable separate rest-day targets' : 'Enable separate rest-day targets'}
+            >
+              <span
+                style={{ left: phaseForm.separate_rest_targets ? '1.25rem' : '0.125rem' }}
+                className="absolute top-0.5 w-5 h-5 rounded-full transition-all bg-white"
+              />
+            </button>
           </div>
+
+          {/* Rest targets (only shown when separate rest targets are enabled) */}
+          {phaseForm.separate_rest_targets && (
+            <div
+              style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+              className="rounded-2xl p-5 flex flex-col gap-4"
+            >
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-semibold">
+                Rest Day Targets
+              </p>
+              {fieldProps('Calories', phaseForm.rest_calories, (v) => setPhaseForm((f) => ({ ...f, rest_calories: v })), true)}
+              {fieldProps('Protein g', phaseForm.rest_protein_g, (v) => setPhaseForm((f) => ({ ...f, rest_protein_g: v })), true)}
+              {fieldProps('Carbs g', phaseForm.rest_carbs_g, (v) => setPhaseForm((f) => ({ ...f, rest_carbs_g: v })))}
+              {fieldProps('Fat g', phaseForm.rest_fat_g, (v) => setPhaseForm((f) => ({ ...f, rest_fat_g: v })))}
+            </div>
+          )}
 
           {/* Starting body comp */}
           <div

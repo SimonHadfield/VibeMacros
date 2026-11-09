@@ -102,14 +102,20 @@ export default function SettingsPage() {
     try {
       const parsedEma  = parseInt(emaSpan, 10)
       const parsedProt = parseFloat(proteinValue)
+      const finalEma = isNaN(parsedEma) ? (user.ema_span_default || 7) : Math.max(3, Math.min(30, parsedEma))
+      const finalProt = isNaN(parsedProt) ? (user.protein_goal_value || 2.2) : parsedProt
+
       await pb.collection('users').update(user.id, {
         display_name:           displayName.trim() || user.display_name,
         accent_theme:           accentTheme,
+        sex:                    user.sex || 'male',
         protein_goal_method:    proteinMethod,
-        protein_goal_value:     isNaN(parsedProt) ? user.protein_goal_value : parsedProt,
-        ema_span_default:       isNaN(parsedEma)  ? user.ema_span_default   : Math.max(3, Math.min(30, parsedEma)),
+        protein_goal_value:     finalProt,
+        ema_span_default:       finalEma,
         cycle_tracking_enabled: cycleTracking,
       })
+      setEmaSpan(String(finalEma))
+      setProteinValue(String(finalProt))
       await refreshUser()
       setSavedMsg('Saved')
       setTimeout(() => setSavedMsg(''), 2000)

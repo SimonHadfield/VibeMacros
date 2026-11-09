@@ -26,8 +26,8 @@ async function init() {
     { name: 'height_cm', type: 'number', required: false },
     { name: 'dob', type: 'date', required: false },
     { name: 'protein_goal_method', type: 'select', values: ['g_per_kg', 'g_per_lb', 'fixed_grams'], maxSelect: 1, required: true },
-    { name: 'protein_goal_value', type: 'number', required: true },
-    { name: 'ema_span_default', type: 'number', required: true },
+    { name: 'protein_goal_value', type: 'number', min: 0.5, max: 5.0, required: true },
+    { name: 'ema_span_default', type: 'number', min: 3, max: 30, required: true },
     { name: 'cycle_tracking_enabled', type: 'bool', required: false },
     { name: 'cycle_day1_date', type: 'date', required: false },
     { name: 'show_in_partner_dashboard', type: 'bool', required: false }
