@@ -3,7 +3,7 @@
 ## 1. Project Overview & Architecture
 - Self-hosted personal calorie & macro tracking PWA built with Next.js (Frontend) and PocketBase SQLite (Backend).
 - Zero subscription fees, privacy-first (partner mode hides raw weight & meals), adherence-neutral dark UI.
-- All test suites passing: 110/110 automated tests (6 suites) via Jest + `ts-jest`.
+- All test suites passing: 121/121 automated tests (7 suites) via Jest + `ts-jest`.
 
 ## 2. Completed Features & Edge Cases Handled
 - **Barcode Scanner & OFF Integration:** Real-time camera scanner (`components/barcode-scanner.tsx`) and Open Food Facts parser (`frontend/src/lib/open-food-facts.ts`) with multi-mirror failover (`world.openfoodfacts.net` & `.org`).
@@ -11,20 +11,20 @@
 - **Prepared vs. Dry Base Density Guard:** Handles reconstituted dry powders (e.g. Cadbury Hot Chocolate) by deducting reconstituted milk to isolate 18g dry powder base (404 kcal / 6.4g protein per 100g) instead of inflated 933 kcal values.
 - **EMA Trend Weight Calculation:** Defensive fallback in `frontend/src/lib/ema.ts` for first-time entries (`trendWeight = scaleWeight`) and invalid `ema_span` defaults (`span = 7`), preventing UI `RangeError` banners.
 - **PocketBase v0.41 Compatibility:** Schema setup automated via REST script (`scripts/init-pocketbase.mjs`). REST API queries sort by user fields (`-start_date`, `meal_slot,-id`) rather than non-sortable `created`/`updated` system fields.
+- **Settings & Phase UI Controls:**
+  - Synchronized `ema_span_default` bounds in `settings/page.tsx` with user payload sanitization (`Math.max(3, Math.min(30, parsedEma))`) and fallback to default `7`.
+  - Added "Enable separate rest-day targets" toggle to `/phase` (default OFF, mirrors training targets until explicitly configured).
+- **Dashboard Date Navigation:** Added `<` and `>` controls with date pill ("Today", "Yesterday", "Tomorrow", formatted date) to `frontend/src/app/dashboard/page.tsx` and parameterized `usePhase(selectedDate)` to view and edit past meal logs dynamically.
+- **Phase 3 Dynamic Expenditure Engine (True TDEE):** Implemented `frontend/src/lib/expenditure.ts` and `tests/unit/expenditure.test.ts` calculating rolling 14- to 21-day energy balance from caloric intake vs. EMA trend weight change:
+  $$\text{TDEE} = \bar{\text{Calories}} - \left(\frac{\Delta \text{Trend Weight} \times 7700}{N_{\text{days}}}\right)$$
+  Includes adherence-neutral mathematical target recommendations for cut, bulk, maintenance, and recomp phases.
 
-## 3. Active Branch & Unmerged Fixes
-- Current branch: `fix/ema-weight-log-first-entry` (commit `9f2d724`). Clean working tree, all 110 tests passing, 0 TypeScript errors.
-- Ready to be merged into `main` upon user instruction.
+## 3. Active Branch & Status
+- Current branch: `main`. Clean working tree, all 121 tests passing, 0 TypeScript errors.
 
-## 4. Remaining MVP Steps to Release
-1. **Merge Branch:** Merge `fix/ema-weight-log-first-entry` into `main`.
-2. **Settings & Phase UI Tweaks:**
-   - Fix `ema_span` settings update rejection by syncing frontend bounds with PocketBase schema constraints.
-   - Add "Enable separate rest-day targets" toggle to `/phase` (default OFF).
-3. **Dashboard Date Navigation:** Add `<` and `>` controls to `frontend/src/app/dashboard/page.tsx` to dynamically query and edit past days' `meal_logs`.
-4. **Phase 3 Expenditure Engine:** Implement `frontend/src/lib/expenditure.ts` for true 14-day rolling TDEE calculation:
-   $$\text{TDEE} = \bar{\text{Calories}} - \left(\frac{\Delta \text{Trend Weight} \times 7700}{14}\right)$$
-5. **Mobile Device Verification:** Test camera barcode scanner on physical Android (via USB Port Forwarding) and iOS (via Cloudflare Tunnel HTTPS) before tagging `v2.1.0`.
+## 4. Remaining Steps to Release
+1. **Mobile Device Verification:** Test camera barcode scanner on physical Android (via USB Port Forwarding) and iOS (via Cloudflare Tunnel HTTPS) before tagging `v2.1.0`.
+2. **Weekly Check-In UI (Phase 3 Coaching Screen):** Build dedicated weekly check-in view integrating `calculateTrueTDEE` and `calculateRecommendedTargets` to propose phase adjustments with single-tap acceptance.
 
 ## 5. Instructions for Next AI Agent
 - Read `HANDOFF.md`, `ARCHITECTURE.md`, `REQUIREMENTS.md`, and `TESTING.md` before starting work.

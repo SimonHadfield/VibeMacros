@@ -1,6 +1,6 @@
 # VibeMacros — Comprehensive Testing Guide
 
-> **Current Test Count:** 110 automated tests (6 suites)  
+> **Current Test Count:** 121 automated tests (7 suites)  
 > **Test Runner:** Jest + `ts-jest`  
 > **Status:** All Passing ✅  
 
@@ -69,7 +69,8 @@ npx jest tests/integration/v2-smoke.test.ts
 | `tests/integration/open-food-facts-batch.test.ts` | 3 | Real-World Batch Ingestion & Macro Validation | Dynamic harvester querying 100+ live Open Food Facts payloads across beverages, snacks, breakfast, dairy, ready-meals. Validates basic identity, macro bounds ($0 \le \text{macro} \le 100$), physical conservation law ($P+C+F \le 105$), zero-macro safety, Atwater calorie consistency, and prints an audit report. |
 | `tests/integration/v1-smoke.test.ts` | 14 | V1 Athlete Journeys | End-to-end simulated flows: male morning routine, female cycle water absorption, tap-to-toggle view switching, bulk phase body composition, partner dashboard privacy boundaries. |
 | `tests/integration/v2-smoke.test.ts` | 8 | V2 Enhancements | 8 unique theme hex checks, training day null safety, quick-add edit guards (preventing corrupted scaling), auth refresh after settings save, ISO date safety. |
-| **Total** | **110** | **Zero Failures** | Fully passing. |
+| `tests/unit/expenditure.test.ts` | 11 | Phase 3 Dynamic TDEE Engine | True 14- to 21-day rolling energy balance expenditure calculation, weight surplus/deficit rate derivations, logging density confidence scoring, adherence-neutral target recommendations across phase types. |
+| **Total** | **121** | **Zero Failures** | Fully passing. |
 
 ---
 
