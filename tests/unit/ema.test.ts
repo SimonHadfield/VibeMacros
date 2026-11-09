@@ -30,9 +30,10 @@ describe("calcAlpha", () => {
     expect(calcAlpha(1)).toBe(1.0);
   });
 
-  it("throws RangeError for span < 1", () => {
-    expect(() => calcAlpha(0)).toThrow(RangeError);
-    expect(() => calcAlpha(-1)).toThrow(RangeError);
+  it("defensively falls back to default span=7 for span < 1, 0, or negative numbers without throwing", () => {
+    expect(calcAlpha(0)).toBeCloseTo(0.25, 5);
+    expect(calcAlpha(-1)).toBeCloseTo(0.25, 5);
+    expect(calcAlpha(NaN)).toBeCloseTo(0.25, 5);
   });
 });
 
@@ -42,6 +43,25 @@ describe("calcAlpha", () => {
 describe("calculateEMASeries — basic", () => {
   it("returns empty array for empty input", () => {
     expect(calculateEMASeries([])).toEqual([]);
+  });
+
+  it("handles user first weight entry with zero or invalid span, defaulting trend weight to scale weight", () => {
+    const entries: WeightEntry[] = [{ date: "2026-01-01", weight_kg: 85.0 }];
+    // Zero span passed
+    const resultZero = calculateEMASeries(entries, 0);
+    expect(resultZero[0].trend_weight_kg).toBe(85.0);
+    expect(resultZero[0].ema_span_used).toBe(7);
+    expect(resultZero[0].delta_from_previous).toBeNull();
+
+    // Negative span passed
+    const resultNeg = calculateEMASeries(entries, -5);
+    expect(resultNeg[0].trend_weight_kg).toBe(85.0);
+    expect(resultNeg[0].ema_span_used).toBe(7);
+
+    // Undefined / NaN span passed
+    const resultNaN = calculateEMASeries(entries, NaN as any);
+    expect(resultNaN[0].trend_weight_kg).toBe(85.0);
+    expect(resultNaN[0].ema_span_used).toBe(7);
   });
 
   it("seeds first EMA with first weight", () => {

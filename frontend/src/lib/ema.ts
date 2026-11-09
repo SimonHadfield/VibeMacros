@@ -29,8 +29,8 @@ export interface EMAResult {
 // Core EMA alpha calculation
 // ---------------------------------------------------------------------------
 export function calcAlpha(span: number): number {
-  if (span < 1) throw new RangeError(`EMA span must be >= 1, got ${span}`);
-  return 2 / (span + 1);
+  const safeSpan = typeof span === 'number' && !isNaN(span) && span >= 1 ? span : 7;
+  return 2 / (safeSpan + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -40,10 +40,11 @@ export function calcAlpha(span: number): number {
 export function effectiveSpan(
   entry: WeightEntry,
   allEntries: WeightEntry[],
-  defaultSpan: number,
+  defaultSpan: number = 7,
   cycleHighSpan: number = 14,
   cycleWindowDays: number = 5
 ): number {
+  const safeDefault = typeof defaultSpan === 'number' && !isNaN(defaultSpan) && defaultSpan >= 1 ? defaultSpan : 7;
   // Find the most recent cycle_day1 marker before or on this entry's date
   const entryDate = new Date(entry.date);
 
@@ -51,7 +52,7 @@ export function effectiveSpan(
     .filter(e => e.is_cycle_day1 && new Date(e.date) <= entryDate)
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
 
-  if (!recentCycleDay1) return defaultSpan;
+  if (!recentCycleDay1) return safeDefault;
 
   const cycleDate = new Date(recentCycleDay1.date);
   const daysSinceCycle = Math.floor(
@@ -60,10 +61,10 @@ export function effectiveSpan(
 
   // Apply high smoothing for the first `cycleWindowDays` after Day 1
   if (daysSinceCycle >= 0 && daysSinceCycle < cycleWindowDays) {
-    return cycleHighSpan;
+    return cycleHighSpan >= 1 ? cycleHighSpan : 14;
   }
 
-  return defaultSpan;
+  return safeDefault;
 }
 
 // ---------------------------------------------------------------------------
@@ -77,6 +78,8 @@ export function calculateEMASeries(
 ): EMAResult[] {
   if (entries.length === 0) return [];
 
+  const safeSpan = typeof defaultSpan === 'number' && !isNaN(defaultSpan) && defaultSpan >= 1 ? defaultSpan : 7;
+
   const sorted = [...entries].sort(
     (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
   );
@@ -86,26 +89,31 @@ export function calculateEMASeries(
   for (let i = 0; i < sorted.length; i++) {
     const entry = sorted[i];
     const span = cycleAware
-      ? effectiveSpan(entry, sorted, defaultSpan)
-      : defaultSpan;
+      ? effectiveSpan(entry, sorted, safeSpan)
+      : safeSpan;
+
+    // First entry handling: trend weight simply equals the raw scale weight,
+    // skipping the multi-day exponential formula entirely
+    if (i === 0) {
+      results.push({
+        date: entry.date,
+        weight_kg: entry.weight_kg,
+        trend_weight_kg: Math.round(entry.weight_kg * 100) / 100,
+        ema_span_used: span,
+        delta_from_previous: null,
+      });
+      continue;
+    }
+
     const alpha = calcAlpha(span);
 
-    let trendWeight: number;
-    if (i === 0) {
-      // Seed: first EMA value equals first raw weight
-      trendWeight = entry.weight_kg;
-    } else {
-      const prevTrend = results[i - 1].trend_weight_kg;
-      trendWeight = alpha * entry.weight_kg + (1 - alpha) * prevTrend;
-    }
+    const prevTrend = results[i - 1].trend_weight_kg;
+    let trendWeight = alpha * entry.weight_kg + (1 - alpha) * prevTrend;
 
     // Round to 2 decimal places (avoids floating point drift)
     trendWeight = Math.round(trendWeight * 100) / 100;
 
-    const prevTrend = i > 0 ? results[i - 1].trend_weight_kg : null;
-    const delta = prevTrend !== null
-      ? Math.round((trendWeight - prevTrend) * 100) / 100
-      : null;
+    const delta = Math.round((trendWeight - prevTrend) * 100) / 100;
 
     results.push({
       date: entry.date,
@@ -141,7 +149,8 @@ export function predictNextEMA(
   newWeight: number,
   span: number = 7
 ): number {
-  const alpha = calcAlpha(span);
+  const safeSpan = typeof span === 'number' && !isNaN(span) && span >= 1 ? span : 7;
+  const alpha = calcAlpha(safeSpan);
   const next = alpha * newWeight + (1 - alpha) * currentTrend;
   return Math.round(next * 100) / 100;
 }

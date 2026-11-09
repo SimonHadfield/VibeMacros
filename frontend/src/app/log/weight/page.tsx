@@ -39,13 +39,16 @@ export default function WeightLogPage() {
     inputRef.current?.focus()
   }, [])
 
-  const span = user?.ema_span_default ?? 7
+  const rawSpan = user?.ema_span_default ?? (user as any)?.ema_span ?? (user as any)?.smoothing_span
+  const span = typeof rawSpan === 'number' && !isNaN(rawSpan) && rawSpan >= 1 ? rawSpan : 7
   const parsedWeight = parseFloat(weightInput)
   const weightValid = !isNaN(parsedWeight) && parsedWeight > 0
 
   const emaPreview =
     weightValid && latestTrend
       ? predictNextEMA(latestTrend.trend_weight_kg, parsedWeight, span)
+      : weightValid
+      ? parsedWeight
       : null
 
   const handleSubmit = async () => {
@@ -81,15 +84,26 @@ export default function WeightLogPage() {
         is_cycle_day1: isCycleDay1,
       })
 
-      const series = calculateEMASeries(entries, span, user.cycle_tracking_enabled ?? false)
-      const todayResult = series[series.length - 1]
+      // For a user's first weight entry, trend weight simply equals the raw scale weight
+      let trendWeight: number
+      let emaSpanUsed: number
+
+      if (entries.length === 1) {
+        trendWeight = Math.round(parsedWeight * 100) / 100
+        emaSpanUsed = span
+      } else {
+        const series = calculateEMASeries(entries, span, user.cycle_tracking_enabled ?? false)
+        const todayResult = series[series.length - 1]
+        trendWeight = todayResult.trend_weight_kg
+        emaSpanUsed = todayResult.ema_span_used
+      }
 
       const payload: Record<string, unknown> = {
         user: user.id,
         date: `${today} 00:00:00`,
         weight_kg: parsedWeight,
-        trend_weight_kg: todayResult.trend_weight_kg,
-        ema_span_used: todayResult.ema_span_used,
+        trend_weight_kg: trendWeight,
+        ema_span_used: emaSpanUsed,
         is_cycle_day1: isCycleDay1,
       }
       if (notes.trim()) payload.notes = notes.trim()

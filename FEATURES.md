@@ -1,6 +1,6 @@
 # VibeMacros — Features Status & Development Roadmap
 
-> **Current Branch:** `feat/open-food-facts-and-barcode-scanner`  
+> **Current Branch:** `fix/ema-weight-log-first-entry`  
 > **Base Release:** `v2.0.1-bugfix`  
 > **Status:** Active Sprint  
 
@@ -19,7 +19,7 @@
 | | Real-time live subscriptions | 🟢 Complete | PocketBase SSE updates across tabs/devices |
 | | Date navigation (view past/future days) | ⚪ Planned | Next milestone |
 | **Weight & Composition** | Daily fasted weigh-in | 🟢 Complete | Decimal keypad input |
-| | Exponential Moving Average (EMA) | 🟢 Complete | Span configurable (3–30 days, default 7) |
+| | Exponential Moving Average (EMA) | 🟢 Complete | Span configurable (3–30 days, default 7); defensive zero-span & first-entry fallbacks |
 | | Female cycle-aware smoothing | 🟢 Complete | Span expands to 14 days for 5 days post Day 1 |
 | | Body composition (BF%, waist, muscle) | 🟢 Complete | Optional fields alongside weight |
 | | FFMI calculation & natural limits | 🟢 Complete | Formula: normalized to 1.8m height |
@@ -27,9 +27,9 @@
 | **Food & Meal Logging** | Quick-Add manual macro entry | 🟢 Complete | Normalizes to 100g base in DB |
 | | Recent foods list (last 10 per user) | 🟢 Complete | Fast one-tap repeat logging |
 | | Local food library search | 🟢 Complete | Queries PocketBase `food_items` |
-| | **Open Food Facts API integration** | 🟡 In Progress | Millions of packaged items & barcodes |
-| | **Phone Camera Barcode Scanner** | 🟡 In Progress | Real-time camera viewfinder & barcode decoding |
-| | **Auto-caching external foods to local DB** | 🟡 In Progress | Auto-stores logged external items |
+| | **Open Food Facts API integration** | 🟢 Complete | Fallback hierarchy, prepared powder dry-base scaling, physical bounds clamping |
+| | **Phone Camera Barcode Scanner** | 🟢 Complete | Real-time camera viewfinder, torch toggle, manual barcode fallback |
+| | **Auto-caching external foods to local DB** | 🟢 Complete | Auto-stores logged external items |
 | | Multi-item / Recipe builder | ⚪ Planned | Save frequent meal combinations |
 | **Phases & Coaching** | Formal phase management (bulk/cut/maintain) | 🟢 Complete | Training vs rest day macro targets |
 | | Dynamic TDEE rolling energy balance | ⚪ Planned | True expenditure from EMA delta + intake |
@@ -67,14 +67,16 @@
 
 ## 3. Detailed Next Steps Roadmap
 
-### Milestone 1: Food Database & Barcode Scanning (Current)
-- Complete `open-food-facts.ts` parser and client.
-- Integrate `BarcodeScannerModal` / viewfinder component into `app/log/meal/page.tsx`.
-- Add automated unit tests for OFF API response parsing, nutrient normalizer, and barcode validator.
-- Provide step-by-step manual testing guide for mobile phone testing.
+### Milestone 1: Food Database & Barcode Scanning (Complete ✅)
+- [x] Complete `open-food-facts.ts` parser and client with multi-mirror failover (`.net` & `.org`).
+- [x] Prepared powder dry base derivation & sanity safeguards against reconstituted densities (Cadbury Hot Chocolate 404 kcal / 6.4g protein).
+- [x] Real-world dynamic batch integration test suite (`tests/integration/open-food-facts-batch.test.ts`).
+- [x] Integrate `BarcodeScannerModal` / viewfinder component into `app/log/meal/page.tsx`.
+- [x] Defensive EMA weight logging fix for first-time entries and zero/invalid smoothing spans.
 
 ### Milestone 2: Dynamic True TDEE & Adaptive Weekly Check-In (MacroFactor Parity)
-- Create `lib/expenditure.ts` to compute True TDEE over a 14–21 day rolling window.
+- Create `lib/expenditure.ts` to compute True TDEE over a 14–21 day rolling window:
+  $$\text{TDEE} = \text{Mean Daily Intake} - \left(\frac{\Delta \text{Trend Weight (kg)} \times 7700\,\text{kcal}}{\text{Days}}\right)$$
 - Add Weekly Check-In page to review expenditure and adjust daily targets according to phase goals.
 - Automated tests covering energy balance equations.
 
@@ -86,4 +88,26 @@
 - Wrap Next.js web application with `@capacitor/core`, `@capacitor/ios`, and `@capacitor/android`.
 - Integrate `@capacitor-mlkit/barcode-scanning` for high-performance native ML Kit scanning.
 - Setup Apple HealthKit and Android Health Connect bridges.
+
+---
+
+## 4. Release Checklist & Pre-Launch Testing Steps
+
+Before tagging `v2.1.0` release:
+1. **Automated Verification:**
+   - [x] Unit test suite (`npm run test:unit`) — 34 OFF tests, 21 EMA tests, 30 macro math tests.
+   - [x] Smoke integration tests (`npm run test:integration`) — V1 & V2 user journeys.
+   - [x] Live Open Food Facts batch test (`npm run test:batch`) — 100 live products verified.
+   - [x] Full test pass (`npm test`) — 110 passed across 6 suites.
+   - [x] TypeScript compiler validation (`npm run type-check`).
+2. **First-Run User Testing (Edge Case):**
+   - [x] Brand new user signup with null/zero `ema_span_default`.
+   - [x] First weigh-in submission creates seed trend weight matching raw scale weight without error.
+3. **Physical Device Testing:**
+   - [ ] Android device camera test via Chrome USB Port Forwarding.
+   - [ ] iOS device camera test via HTTPS / Cloudflare Tunnel.
+4. **Planned Features to Improve Functionality:**
+   - [ ] Offline SQLite / IndexedDB sync for zero-latency airplane-mode meal logging.
+   - [ ] AI meal voice/photo description parser via Gemini 1.5 Flash (free tier).
+   - [ ] Custom recipe/meal combo bundling for batch cooking.
 
