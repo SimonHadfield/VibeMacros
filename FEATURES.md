@@ -1,6 +1,6 @@
 # VibeMacros — Features Status & Development Roadmap
 
-> **Current Branch:** `fix/hardware-runtime-bugs`  
+> **Current Branch:** `fix/phase-crash-off-search-local-architecture`  
 > **Base Release:** `v2.1.0`  
 > **Status:** Active Sprint  
 
@@ -18,6 +18,8 @@
 | | Inline meal editing & deletion | 🟢 Complete | Dynamic recalculation on save |
 | | Real-time live subscriptions | 🟢 Complete | PocketBase SSE updates across tabs/devices |
 | | Date navigation (view past/future days) | 🟢 Complete | `<` / `>` day stepper with date pill |
+| **Local-First & Offline** | Standalone Offline / Guest Mode | 🟢 Complete | Complete on-device storage adapter (`lib/local-storage.ts`) |
+| | Server sync & offline fallback | 🟢 Complete | `withOfflineFallback` & `isServerReachable` wrappers (`lib/pocketbase.ts`) |
 | **Weight & Composition** | Daily fasted weigh-in | 🟢 Complete | Decimal keypad input |
 | | Exponential Moving Average (EMA) | 🟢 Complete | Span configurable (3–30 days, default 7); defensive zero-span & first-entry fallbacks |
 | | Female cycle-aware smoothing | 🟢 Complete | Span expands to 14 days for 5 days post Day 1 |
@@ -27,17 +29,17 @@
 | **Food & Meal Logging** | Quick-Add manual macro entry | 🟢 Complete | Normalizes to 100g base in DB |
 | | Recent foods list (last 10 per user) | 🟢 Complete | Fast one-tap repeat logging |
 | | Local food library search | 🟢 Complete | Queries PocketBase `food_items` via `buildFoodSearchFilter` |
-| | **Open Food Facts API integration** | 🟢 Complete | Fallback hierarchy, prepared powder dry-base scaling, physical bounds clamping |
+| | **Open Food Facts API integration** | 🟢 Complete | Robust `/cgi/search.pl` query parameterization, prepared powder dry-base scaling |
 | | **Phone Camera Barcode Scanner** | 🟢 Complete | Real-time camera viewfinder, torch toggle, manual barcode fallback |
 | | **Auto-caching external foods to local DB** | 🟢 Complete | Auto-stores logged external items |
 | | Multi-item / Recipe builder | ⚪ Planned | Save frequent meal combinations |
-| **Phases & Coaching** | Formal phase management (bulk/cut/maintain) | 🟢 Complete | Training vs rest day macro targets |
+| **Phases & Coaching** | Formal phase management (bulk/cut/maintain) | 🟢 Complete | Training vs rest day macro targets with ErrorBoundary |
 | | Dynamic TDEE rolling energy balance | 🟢 Complete | True expenditure from EMA delta + intake (`lib/expenditure.ts`) |
 | | Weekly adaptive check-in | ⚪ Planned | MacroFactor-style weekly target adjustment |
 | **Social & Privacy** | Partner dashboard | 🟢 Complete | Current phase + 7-day average calories/protein |
 | | Hard privacy boundaries | 🟢 Complete | Strict field isolation at DB rule level |
 | **Settings & UI** | 8 Athlete Accent Themes | 🟢 Complete | Instant CSS variable injection, localStorage & authStore sync |
-| | Protein goal method (g/kg, g/lb, fixed) | 🟢 Complete | Real-time gram calculation preview |
+| | Protein goal method (g/kg, g/lb, fixed) | 🟢 Complete | Real-time gram calculation preview, defensive null/empty handling |
 | | Bottom navigation bar with notch padding | 🟢 Complete | Safe-area padding for mobile devices |
 | **Platforms & Deploy** | PWA installable on iOS & Android | 🟢 Complete | Add-to-homescreen, service worker shell |
 | | Cloudflare Tunnel integration | 🟢 Complete | Free HTTPS external domain routing |
@@ -98,8 +100,10 @@ Before tagging `v2.1.0` release:
    - [x] Unit test suite (`npm run test:unit`) — 34 OFF tests, 21 EMA tests, 30 macro math tests, expenditure tests.
    - [x] Smoke integration tests (`npm run test:integration`) — V1 & V2 user journeys, hook guards, food search state machine.
    - [x] Live Open Food Facts batch test (`npm run test:batch`) — 100 live products verified.
-   - [x] Full test pass (`npm test`) — 139 passed across 7 suites.
-   - [x] TypeScript compiler validation (`npm run type-check`).
+   - [x] Full test pass (`npm test`) — 141 passed across 7 suites.
+   - [x] TypeScript compiler validation (`cd frontend && npm run type-check`).
+   - [x] Static HTML Next.js export (`cd frontend && npm run build`).
+   - [x] Capacitor Android platform sync (`cd frontend && npx cap sync android`).
 2. **First-Run User Testing (Edge Case):**
    - [x] Brand new user signup with null/zero `ema_span_default`.
    - [x] First weigh-in submission creates seed trend weight matching raw scale weight without error.

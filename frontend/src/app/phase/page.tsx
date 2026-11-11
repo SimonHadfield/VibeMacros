@@ -10,6 +10,7 @@ import type { Phase, WeightLog } from '@/lib/pocketbase'
 import { calcProteinGoal } from '@/lib/macros'
 import { calculateEMASeries as calcEMA } from '@/lib/ema'
 import type { WeightEntry } from '@/lib/ema'
+import { ErrorBoundary } from '@/components/error-boundary'
 
 const PHASE_TYPE_OPTIONS: { value: Phase['phase_type']; label: string }[] = [
   { value: 'bulk',        label: 'Bulk' },
@@ -76,7 +77,7 @@ function emptyPhaseForm(): PhaseForm {
   }
 }
 
-export default function PhasePage() {
+function PhasePageContent() {
   const router = useRouter()
   const { user } = useAuth()
   const { latestTrend } = useWeightTrend()
@@ -126,8 +127,8 @@ export default function PhasePage() {
     user && latestTrend
       ? calcProteinGoal(
           latestTrend.trend_weight_kg,
-          user.protein_goal_method,
-          user.protein_goal_value
+          user.protein_goal_method || 'g_per_kg',
+          user.protein_goal_value || 2.2
         )
       : null
 
@@ -736,3 +737,12 @@ export default function PhasePage() {
     </main>
   )
 }
+
+export default function PhasePage() {
+  return (
+    <ErrorBoundary fallbackTitle="Phase Management Unavailable">
+      <PhasePageContent />
+    </ErrorBoundary>
+  )
+}
+

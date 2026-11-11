@@ -14,6 +14,11 @@ This document tracks identified bugs, their root causes, implementation fixes, a
 | **BUG-004** | "Missing or invalid collection context" across Forms & Partner Dashboard | Frontend / PocketBase | 🟢 Resolved | `formatPhasePayload`, `formatMealLogPayload`, auth ID guards, query param sanitization |
 | **BUG-005** | Food Search Returns Constant Static List Regardless of Query | Frontend / PocketBase | 🟢 Resolved | `buildFoodSearchFilter` with parameterized syntax, 2-char OFF fallback |
 | **BUG-006** | Theme Selection Fails to Persist Across Sessions & Hydration | Frontend / UI State | 🟢 Resolved | Direct `localStorage` persistence, inline HTML `<head>` script, `useAuth` hydration |
+| **BUG-007** | Phase Page Client-Side Crash on Missing `protein_goal_method` | Frontend / Core Logic | 🟢 Resolved | Defensive defaulting in `calcProteinGoal`, added React `ErrorBoundary` wrapper |
+| **BUG-008** | Open Food Facts Search Static Results & Malformed Query String | Frontend / Integration | 🟢 Resolved | Switched to `/cgi/search.pl` with explicit CGI params & URL encoding |
+| **BUG-009** | Settings Save Toast Flicker on Remote/Offline Record Update | Frontend / UX | 🟢 Resolved | Clean async update handling with non-critical authStore sync rejection suppression |
+
+---
 
 ---
 
@@ -93,4 +98,37 @@ This document tracks identified bugs, their root causes, implementation fixes, a
   - Updated `useAuth.tsx` to give `storedTheme` (from `vibemacros_theme`) first priority upon initial mount: `injectTheme(storedTheme || profile.accent_theme || 'electric_blue')`.
   - In `settings/page.tsx`, called `persistTheme(accentTheme)` and `injectTheme(accentTheme)` immediately on selection and save, synced `pb.authStore.save()`, and removed the trailing `refreshUser()` call that caused the state race condition.
 - **Automated Verification:** Added automated tests in `tests/integration/v2-smoke.test.ts` verifying that `injectTheme` and `persistTheme` write to `localStorage`, `getPersistedTheme` prioritizes local storage over default fallbacks, and setting a non-default theme persists cleanly without reversion.
+- **Status:** 🟢 **Resolved**
+
+---
+
+### BUG-007: Phase Page Client-Side Crash on Missing `protein_goal_method`
+- **Reported Behavior:** Navigating to `/phase` crashed the Next.js client-side render tree on Android hardware with Logcat throwing `Error: Unknown protein goal method: `.
+- **Root Cause:** When `user.protein_goal_method` was unpopulated, empty `""`, or undefined, `calcProteinGoal` threw an unhandled error inside the default `switch` branch while rendering the protein target hint.
+- **Fix:**
+  - Added defensive defaults in `frontend/src/lib/macros.ts` (`calcProteinGoal` / `calculateProteinGoal`): default empty/missing method to `'g_per_kg'` and default empty/missing multiplier value to `2.2`.
+  - In `frontend/src/app/phase/page.tsx`, passed `user.protein_goal_method || 'g_per_kg'` and `user.protein_goal_value || 2.2`.
+  - Wrapped `/phase` in an `ErrorBoundary` (`frontend/src/components/error-boundary.tsx`) to render a clean, non-crashing fallback UI with "Try Again" and "Reload Page" buttons in the event of unexpected runtime render exceptions.
+- **Automated Verification:** Added unit tests in `tests/unit/macros.test.ts` verifying that undefined, null, or empty string `protein_goal_method` and `protein_goal_value` evaluate gracefully without throwing errors.
+- **Status:** 🟢 **Resolved**
+
+---
+
+### BUG-008: Open Food Facts Search Static Results & Malformed Query String
+- **Reported Behavior:** Searching packaged foods via Open Food Facts returned static global top-indexed items (e.g. "Sidi Ali", "Perly test3") regardless of queries like "Chocolate", "Test", or "Orange".
+- **Root Cause:** The `/api/v2/search` endpoint intermittently failed to apply `search_terms` when combined with multiple query fields on certain mirror nodes, defaulting to top-indexed products.
+- **Fix:**
+  - Switched `searchOpenFoodFacts` in `frontend/src/lib/open-food-facts.ts` to use the CGI search endpoint: `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(query)}&search_simple=1&action=process&json=1&page_size=20`.
+  - In `app/log/meal/page.tsx`, structured the search results to cleanly present saved PocketBase library items in a dedicated section above Open Food Facts results.
+- **Automated Verification:** Added unit tests in `tests/unit/open-food-facts.test.ts` verifying URL structure, CGI parameterization, and URI encoding for special characters (`&`, `/`, apostrophes).
+- **Status:** 🟢 **Resolved**
+
+---
+
+### BUG-009: Settings Save Toast Flicker on Remote/Offline Record Update
+- **Reported Behavior:** Tapping "Save Settings" briefly displayed an error ("Failed to update record") before succeeding, or flickered when the remote PocketBase server was slow to respond.
+- **Root Cause:** Asynchronous state resolution in `settings/page.tsx` was unawaited, and `pb.authStore.save()` rejections on stale tokens caused non-critical catch branches to trigger.
+- **Fix:**
+  - Cleanly handled `pb.collection('users').update(...)` inside a guarded block with non-critical authStore sync suppression.
+  - Implemented offline-first capability in `frontend/src/lib/local-storage.ts` and `frontend/src/lib/pocketbase.ts` (`withOfflineFallback`), allowing settings and theme preferences to apply immediately regardless of server latency or connectivity.
 - **Status:** 🟢 **Resolved**

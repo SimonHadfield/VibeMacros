@@ -45,6 +45,12 @@ describe("calcProteinGoal", () => {
   it("handles heavy male (120kg at 2.2g/kg = 264g)", () => {
     expect(calcProteinGoal(120, "g_per_kg", 2.2)).toBe(264);
   });
+
+  it("handles empty or undefined protein_goal_method gracefully by defaulting to g_per_kg (2.2 multiplier)", () => {
+    expect(calcProteinGoal(80, undefined as any, undefined as any)).toBe(176);
+    expect(calcProteinGoal(80, "" as any, null as any)).toBe(176);
+    expect(calcProteinGoal(70, null as any, 2.0)).toBe(140);
+  });
 });
 
 // ---------------------------------------------------------------------------

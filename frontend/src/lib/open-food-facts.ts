@@ -436,10 +436,11 @@ export async function fetchProductByBarcode(
 
 /**
  * Search Open Food Facts for packaged goods matching search terms.
+ * Uses the robust search.pl CGI endpoint with query string parameterization.
  */
 export async function searchOpenFoodFacts(
   query: string,
-  limit: number = 15,
+  limit: number = 20,
   fetchImpl: typeof fetch = fetch
 ): Promise<ExternalFoodItem[]> {
   const trimmed = query.trim()
@@ -447,9 +448,9 @@ export async function searchOpenFoodFacts(
 
   for (const baseUrl of OFF_BASE_URLS) {
     try {
-      const url = `${baseUrl}/api/v2/search?search_terms=${encodeURIComponent(
+      const url = `${baseUrl}/cgi/search.pl?search_terms=${encodeURIComponent(
         trimmed
-      )}&fields=code,product_name,brands,nutriments,serving_size,serving_quantity&page_size=${limit}`
+      )}&search_simple=1&action=process&json=1&page_size=${limit}`
 
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), 7000)

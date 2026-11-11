@@ -41,20 +41,27 @@ export interface MacroTotals {
 // ---------------------------------------------------------------------------
 export function calcProteinGoal(
   weightKg: number,
-  method: ProteinGoalMethod,
-  value: number
+  method?: ProteinGoalMethod | string | null,
+  value?: number | null
 ): number {
-  switch (method) {
+  // If method is undefined, null, or empty string, default gracefully
+  const resolvedMethod = !method ? 'g_per_kg' : method
+  const safeValue = typeof value === 'number' && !isNaN(value) && value > 0 ? value : 2.2
+
+  switch (resolvedMethod) {
     case "g_per_kg":
-      return Math.round(weightKg * value);
+      return Math.round(weightKg * safeValue);
     case "g_per_lb":
-      return Math.round(weightKg * 2.20462 * value);
+      return Math.round(weightKg * 2.20462 * safeValue);
     case "fixed_grams":
-      return Math.round(value);
+      return Math.round(safeValue);
     default:
       throw new Error(`Unknown protein goal method: ${method}`);
   }
 }
+
+/** Alias for backward compatibility with testing suites and external callers */
+export const calculateProteinGoal = calcProteinGoal
 
 // ---------------------------------------------------------------------------
 // Calculate macro progress for the dashboard

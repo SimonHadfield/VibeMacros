@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { useAuth } from '@/hooks/useAuth'
 
 export default function LoginPage() {
-  const { login } = useAuth()
+  const { login, loginAsGuest } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -120,6 +120,37 @@ export default function LoginPage() {
           </button>
         </form>
 
+        <div className="relative my-6 text-center">
+          <div className="absolute inset-0 flex items-center">
+            <div className="w-full border-t" style={{ borderColor: 'var(--border)' }}></div>
+          </div>
+          <span
+            style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-muted)' }}
+            className="relative px-3 text-xs uppercase tracking-wider"
+          >
+            or
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => loginAsGuest()}
+          style={{
+            backgroundColor: 'var(--bg-secondary)',
+            borderColor: 'var(--border)',
+            color: 'var(--text-primary)',
+          }}
+          className="w-full border rounded-lg px-4 py-3 text-sm font-medium hover:opacity-90 transition-opacity flex items-center justify-center gap-2"
+        >
+          <span>📱</span>
+          <span>Continue in Offline / Guest Mode</span>
+        </button>
+
+        <p style={{ color: 'var(--text-muted)' }} className="text-xs text-center mt-4 leading-relaxed">
+          Guest mode works entirely offline on-device. <br />
+          <span className="text-[11px] text-amber-500/80">⚠️ Local data will clear if browser/app storage is reset.</span>
+        </p>
+
         <p style={{ color: 'var(--text-muted)' }} className="text-xs text-center mt-6">
           Accounts are managed by the admin — contact your host to get access.
         </p>
@@ -127,3 +158,4 @@ export default function LoginPage() {
     </main>
   )
 }
+

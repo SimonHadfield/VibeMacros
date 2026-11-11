@@ -3,7 +3,7 @@
 ## 1. Project Overview & Architecture
 - Self-hosted personal calorie & macro tracking PWA / Android hybrid app built with Next.js (Frontend), Capacitor 6 (Android native wrapper), and PocketBase SQLite (Backend).
 - Zero subscription fees, privacy-first (partner mode hides raw weight & meals), adherence-neutral dark UI.
-- All test suites passing: 139/139 automated tests (7 suites) via Jest + `ts-jest`.
+- All test suites passing: 141/141 automated tests (7 suites) via Jest + `ts-jest`.
 - Bug tracking checklist maintained in [`bugs.md`](file:///a:/dev/VibeMacros/bugs.md).
 
 ## 2. Completed Features & Edge Cases Handled
@@ -40,12 +40,24 @@
   - Synchronized `ema_span_default` bounds in `settings/page.tsx` with user payload sanitization (`Math.max(3, Math.min(30, parsedEma))`) and fallback to default `7`.
   - Added "Enable separate rest-day targets" toggle to `/phase` (default OFF, mirrors training targets until explicitly configured).
 - **Dashboard Date Navigation:** Added `<` and `>` controls with date pill ("Today", "Yesterday", "Tomorrow", formatted date) to `frontend/src/app/dashboard/page.tsx` and parameterized `usePhase(selectedDate)` to view and edit past meal logs dynamically.
+- **Phase Page Crash Resilience & Error Boundary:**
+  - Added defensive defaults in `calcProteinGoal` (`frontend/src/lib/macros.ts`) defaulting missing/empty `protein_goal_method` to `'g_per_kg'` and `protein_goal_value` to `2.2`, eliminating unhandled client-side runtime crashes.
+  - Wrapped `/phase` in a dedicated `ErrorBoundary` (`frontend/src/components/error-boundary.tsx`) to render a clean, non-destructive fallback UI with retry and reload controls.
+- **Open Food Facts CGI Search Parameterization:**
+  - Updated `searchOpenFoodFacts` (`frontend/src/lib/open-food-facts.ts`) to use `/cgi/search.pl` with explicit CGI query parameterization and URI encoding (`search_terms`, `search_simple=1`, `action=process`, `json=1`, `page_size=20`), resolving static global results for queries like "Chocolate", "Test", or "Orange".
+  - In `app/log/meal/page.tsx`, ensured saved PocketBase items render in a dedicated section above external Open Food Facts results.
+- **Settings Save UX & Supressed AuthStore Sync Rejections:**
+  - Handled asynchronous updates cleanly with non-critical authStore sync rejection suppression, eliminating the transient error flicker on settings update.
+- **Local-First Architecture Blueprint & Offline Storage Adapter:**
+  - Implemented `frontend/src/lib/local-storage.ts` providing full on-device storage for Guest / Offline Mode (phases, weight logs, meal logs, food items, and athlete profile).
+  - Added "Continue in Offline / Guest Mode" on `/login` with clean warning that local data clears if app cache is reset.
+  - Added `withOfflineFallback` and `isServerReachable` in `frontend/src/lib/pocketbase.ts`, establishing PocketBase as a secondary sync and partner-sharing service rather than an obligatory gatekeeper.
 - **Phase 3 Dynamic Expenditure Engine (True TDEE):** Implemented `frontend/src/lib/expenditure.ts` and `tests/unit/expenditure.test.ts` calculating rolling 14- to 21-day energy balance from caloric intake vs. EMA trend weight change:
   $$\text{TDEE} = \bar{\text{Calories}} - \left(\frac{\Delta \text{Trend Weight} \times 7700}{N_{\text{days}}}\right)$$
   Includes adherence-neutral mathematical target recommendations for cut, bulk, maintenance, and recomp phases.
 
 ## 3. Active Branch & Status
-- Current branch: `fix/hardware-runtime-bugs`. Clean working tree, all 135 tests passing across 7 suites, 0 TypeScript errors. Static export and Capacitor sync completed cleanly.
+- Current branch: `fix/phase-crash-off-search-local-architecture`. Clean working tree, all 141 tests passing across 7 suites, 0 TypeScript errors. Static export and Capacitor Android platform synced cleanly.
 
 ## 4. Developer Workflow Steps (Android Hardware & Local Testing)
 When making changes for Android hardware builds:

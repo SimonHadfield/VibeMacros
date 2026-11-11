@@ -99,6 +99,7 @@ export default function SettingsPage() {
   async function handleSave() {
     if (!user) return
     setIsSaving(true)
+    setSavedMsg('')
     try {
       // 1. Immediately persist theme locally and apply CSS variable
       persistTheme(accentTheme)
@@ -109,18 +110,28 @@ export default function SettingsPage() {
       const finalEma = isNaN(parsedEma) ? (user.ema_span_default || 7) : Math.max(3, Math.min(30, parsedEma))
       const finalProt = isNaN(parsedProt) ? (user.protein_goal_value || 2.2) : parsedProt
 
-      const updatedUser = await pb.collection('users').update(user.id, {
-        display_name:           displayName.trim() || user.display_name,
-        accent_theme:           accentTheme,
-        sex:                    user.sex || 'male',
-        protein_goal_method:    proteinMethod,
-        protein_goal_value:     finalProt,
-        ema_span_default:       finalEma,
-        cycle_tracking_enabled: cycleTracking,
-      })
+      let updatedUser: any = null
+      if (pb.authStore.isValid && user.id) {
+        try {
+          updatedUser = await pb.collection('users').update(user.id, {
+            display_name:           displayName.trim() || user.display_name,
+            accent_theme:           accentTheme,
+            sex:                    user.sex || 'male',
+            protein_goal_method:    proteinMethod,
+            protein_goal_value:     finalProt,
+            ema_span_default:       finalEma,
+            cycle_tracking_enabled: cycleTracking,
+          })
+          try {
+            pb.authStore.save(pb.authStore.token, updatedUser)
+          } catch {
+            // Suppress non-critical authStore sync rejections
+          }
+        } catch (updateErr) {
+          console.warn('Backend update failed (running offline or network error):', updateErr)
+        }
+      }
 
-      // 2. Sync PocketBase authStore with updated user record
-      pb.authStore.save(pb.authStore.token, updatedUser)
       setEmaSpan(String(finalEma))
       setProteinValue(String(finalProt))
       setSavedMsg('Saved')

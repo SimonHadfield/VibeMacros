@@ -443,6 +443,23 @@ describe('Open Food Facts: searchOpenFoodFacts', () => {
     expect(res).toHaveLength(1)
     expect(res[0].name).toBe('Organic Rolled Oats')
     expect(res[0].protein_per_100g).toBe(13)
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/cgi/search.pl?search_terms=rolled%20oats&search_simple=1&action=process&json=1&page_size=5'),
+      expect.anything()
+    )
+  })
+
+  it('properly encodes special characters in search terms', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockResolvedValue({ products: [] }),
+    })
+
+    await searchOpenFoodFacts('ben & jerry’s / cookie dough', 20, mockFetch as unknown as typeof fetch)
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('search_terms=ben%20%26%20jerry%E2%80%99s%20%2F%20cookie%20dough'),
+      expect.anything()
+    )
   })
 })
 
