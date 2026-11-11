@@ -152,7 +152,10 @@ export default function LoginPage() {
         </p>
 
         <p style={{ color: 'var(--text-muted)' }} className="text-xs text-center mt-6">
-          Accounts are managed by the admin — contact your host to get access.
+          Don&apos;t have an account?{' '}
+          <a href="/signup" style={{ color: 'var(--accent)' }} className="font-semibold underline">
+            Sign Up
+          </a>
         </p>
       </div>
     </main>

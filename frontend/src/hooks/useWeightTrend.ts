@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { pb } from '@/lib/pocketbase'
+import { pb, localStore, GUEST_USER_ID } from '@/lib/pocketbase'
 import type { WeightLog } from '@/lib/pocketbase'
 import { calculateEMASeries } from '@/lib/ema'
 import type { EMAResult, WeightEntry } from '@/lib/ema'
@@ -22,8 +22,10 @@ export function useWeightTrend(): UseWeightTrendResult {
   const [isLoading, setIsLoading] = useState(true)
 
   useEffect(() => {
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
     const userId = pb.authStore.model?.id || user?.id
-    if (!userId || !pb.authStore.isValid) {
+
+    if (!isGuest && !userId) {
       setIsLoading(false)
       setWeightLogs([])
       setEmaSeries([])
@@ -35,14 +37,19 @@ export function useWeightTrend(): UseWeightTrendResult {
 
     const fetchLogs = async () => {
       try {
-        const result = await pb.collection('weight_logs').getList(1, 30, {
-          filter: pb.filter('user = {:userId}', { userId }),
-          sort: '+date',
-        })
+        let logs: WeightLog[] = []
+        if (isGuest) {
+          logs = localStore.getWeightLogs().sort((a, b) => a.date.localeCompare(b.date))
+        } else {
+          const result = await pb.collection('weight_logs').getList(1, 100, {
+            filter: pb.filter('user = {:userId}', { userId }),
+            sort: '+date',
+          })
+          logs = result.items as WeightLog[]
+        }
 
         if (cancelled) return
 
-        const logs = result.items as WeightLog[]
         setWeightLogs(logs)
 
         const entries: WeightEntry[] = logs.map((log) => ({

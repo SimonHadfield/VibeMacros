@@ -5,12 +5,22 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
-import { pb, formatWeightLogPayload, formatPhasePayload } from '@/lib/pocketbase'
+import { pb, formatWeightLogPayload, formatPhasePayload, localStore, GUEST_USER_ID } from '@/lib/pocketbase'
 import type { Phase, WeightLog } from '@/lib/pocketbase'
 import { calcProteinGoal } from '@/lib/macros'
 import { calculateEMASeries as calcEMA } from '@/lib/ema'
 import type { WeightEntry } from '@/lib/ema'
 import { ErrorBoundary } from '@/components/error-boundary'
+import { WeightChart } from '@/components/weight-chart'
+import {
+  calculateBaselineTDEE,
+  calculateTargetCaloriesFromRate,
+  calculateMacrosFromPercentages,
+  validateMacroCalories,
+  MACRO_PRESETS,
+  type BaselineDemographics,
+  type GoalRateKgPerWeek,
+} from '@/lib/expenditure'
 
 const PHASE_TYPE_OPTIONS: { value: Phase['phase_type']; label: string }[] = [
   { value: 'bulk',        label: 'Bulk' },
@@ -41,6 +51,7 @@ interface PhaseForm {
   name: string
   phase_type: Phase['phase_type']
   start_date: string
+  goal_weight_kg: string
   separate_rest_targets: boolean
   train_calories: string
   train_protein_g: string
@@ -70,6 +81,7 @@ function emptyPhaseForm(): PhaseForm {
     name: '',
     phase_type: 'bulk',
     start_date: todayDateString(),
+    goal_weight_kg: '',
     separate_rest_targets: false,
     train_calories: '', train_protein_g: '', train_carbs_g: '', train_fat_g: '',
     rest_calories:  '', rest_protein_g:  '', rest_carbs_g:  '', rest_fat_g:  '',
@@ -80,12 +92,21 @@ function emptyPhaseForm(): PhaseForm {
 function PhasePageContent() {
   const router = useRouter()
   const { user } = useAuth()
-  const { latestTrend } = useWeightTrend()
+  const { weightLogs, latestTrend } = useWeightTrend()
 
   const [view, setView] = useState<View>('loading')
   const [activePhase, setActivePhase] = useState<Phase | null>(null)
   const [historyPhases, setHistoryPhases] = useState<Phase[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
+
+  // Smart Macro Target Calculator States
+  const [calculatorOpen, setCalculatorOpen] = useState(false)
+  const [calcGender, setCalcGender] = useState<'male' | 'female'>('male')
+  const [calcHeightCm, setCalcHeightCm] = useState('178')
+  const [calcWeightKg, setCalcWeightKg] = useState('80')
+  const [calcBfPct, setCalcBfPct] = useState('')
+  const [calcRate, setCalcRate] = useState<GoalRateKgPerWeek>(-0.5)
+  const [calcPreset, setCalcPreset] = useState<'high_protein' | 'balanced' | 'low_carb'>('high_protein')
 
   const [phaseForm, setPhaseForm] = useState<PhaseForm>(emptyPhaseForm())
   const [completeForm, setCompleteForm] = useState<CompleteForm>({
@@ -95,14 +116,31 @@ function PhasePageContent() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // Sync initial calculator values from user profile & latest trend weight
+  useEffect(() => {
+    if (user?.sex) setCalcGender(user.sex)
+    if (user?.height_cm) setCalcHeightCm(String(user.height_cm))
+    if (latestTrend?.trend_weight_kg) setCalcWeightKg(String(latestTrend.trend_weight_kg))
+  }, [user, latestTrend])
+
   const loadPhase = useCallback(async () => {
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
     const userId = pb.authStore.model?.id || user?.id
-    if (!userId || !pb.authStore.isValid) {
+
+    if (!isGuest && !userId) {
       setView('no-phase')
       return
     }
     setView('loading')
     try {
+      if (isGuest) {
+        const guestPhases = localStore.getPhases()
+        const active = guestPhases.find((p) => p.status === 'active') || null
+        setActivePhase(active)
+        setView(active ? 'active' : 'no-phase')
+        return
+      }
+
       const result = await pb.collection('phases').getList(1, 1, {
         filter: pb.filter('user = {:userId} && status = {:status}', { userId, status: 'active' }),
         sort: '-start_date',
@@ -134,8 +172,9 @@ function PhasePageContent() {
 
   // ── New Phase submit ──
   const handleCreatePhase = async () => {
-    const userId = pb.authStore.model?.id || user?.id
-    if (!userId || !pb.authStore.isValid) {
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    const userId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
+    if (!isGuest && (!userId || !pb.authStore.isValid)) {
       setError('Session expired. Please log in again.')
       return
     }
@@ -159,12 +198,44 @@ function PhasePageContent() {
       const rc = f.separate_rest_targets ? parseOpt(f.rest_carbs_g) : tc
       const rf = f.separate_rest_targets ? parseOpt(f.rest_fat_g) : tf
 
+      if (isGuest) {
+        const guestPhase: Phase = {
+          id: `guest-phase-${Date.now()}`,
+          collectionId: 'phases',
+          collectionName: 'phases',
+          created: new Date().toISOString(),
+          updated: new Date().toISOString(),
+          user: GUEST_USER_ID,
+          name: f.name.trim(),
+          phase_type: f.phase_type,
+          status: 'active',
+          start_date: `${f.start_date} 00:00:00`,
+          goal_weight_kg: parseOpt(f.goal_weight_kg),
+          train_calories: parseNum(f.train_calories),
+          train_protein_g: parseNum(f.train_protein_g),
+          train_carbs_g: tc,
+          train_fat_g: tf,
+          rest_calories: restCal,
+          rest_protein_g: restProt,
+          rest_carbs_g: rc,
+          rest_fat_g: rf,
+          start_weight_kg: parseOpt(f.start_weight_kg),
+          start_bf_pct: parseOpt(f.start_bf_pct),
+          start_waist_cm: parseOpt(f.start_waist_cm),
+          start_muscle_kg: parseOpt(f.start_muscle_kg),
+        }
+        localStore.savePhase(guestPhase)
+        router.push('/dashboard')
+        return
+      }
+
       const payload = formatPhasePayload({
         user: userId,
         name: f.name,
         phase_type: f.phase_type,
         status: 'active',
         start_date: `${f.start_date} 00:00:00`,
+        goal_weight_kg: parseOpt(f.goal_weight_kg),
         train_calories: parseNum(f.train_calories),
         train_protein_g: parseNum(f.train_protein_g),
         train_carbs_g: tc,
@@ -190,15 +261,27 @@ function PhasePageContent() {
 
   // ── Complete Phase submit ──
   const handleCompletePhase = async () => {
-    const userId = pb.authStore.model?.id || user?.id
-    if (!userId || !pb.authStore.isValid || !activePhase) {
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    const userId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
+    if (!isGuest && (!userId || !pb.authStore.isValid || !activePhase)) {
       setError('Session expired. Please log in again.')
       return
     }
+    if (!activePhase) return
+
     setIsSubmitting(true)
     setError(null)
     try {
       const today = todayDateString()
+
+      if (isGuest) {
+        activePhase.status = 'completed'
+        activePhase.end_date = `${today} 00:00:00`
+        localStore.savePhase(activePhase)
+        router.push('/dashboard')
+        return
+      }
+
       await pb.collection('phases').update(activePhase.id, {
         status: 'completed',
         end_date: `${today} 00:00:00`,
@@ -258,13 +341,22 @@ function PhasePageContent() {
 
   // ── View History ──
   const loadHistory = async () => {
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
     const userId = pb.authStore.model?.id || user?.id
-    if (!userId || !pb.authStore.isValid || historyPhases.length > 0) {
+    if (!isGuest && (!userId || !pb.authStore.isValid)) {
       setView('history')
       return
     }
     setHistoryLoading(true)
     try {
+      if (isGuest) {
+        const completed = localStore
+          .getPhases()
+          .filter((p) => p.status === 'completed' || p.status === 'archived')
+        setHistoryPhases(completed)
+        return
+      }
+
       const result = await pb.collection('phases').getList(1, 50, {
         filter: pb.filter('user = {:userId} && (status = "completed" || status = "archived")', { userId }),
         sort: '-start_date',
@@ -429,6 +521,228 @@ function PhasePageContent() {
             />
           </div>
 
+          {/* Goal Weight (optional target) */}
+          <div className="flex flex-col gap-1.5">
+            <label style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-medium">
+              Target Goal Weight (kg)
+            </label>
+            <input
+              type="number"
+              inputMode="decimal"
+              value={phaseForm.goal_weight_kg}
+              onChange={(e) => setPhaseForm((f) => ({ ...f, goal_weight_kg: e.target.value }))}
+              placeholder="e.g. 75.0"
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+              className="rounded-lg px-4 py-3 text-sm outline-none"
+            />
+          </div>
+
+          {/* Smart Macro Target Calculator Accordion */}
+          <div
+            style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+            className="rounded-2xl p-4 sm:p-5 flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <p style={{ color: 'var(--text-primary)' }} className="text-sm font-semibold">
+                  🪄 Smart Macro Calculator
+                </p>
+                <p style={{ color: 'var(--text-muted)' }} className="text-xs">
+                  Demographic TDEE baseline & deficit/surplus presets
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCalculatorOpen(!calculatorOpen)}
+                style={{ color: 'var(--accent)' }}
+                className="text-xs font-semibold py-1 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)]"
+              >
+                {calculatorOpen ? 'Hide' : 'Calculate'}
+              </button>
+            </div>
+
+            {calculatorOpen && (
+              <div className="flex flex-col gap-4 pt-2 border-t border-[var(--border)] mt-1">
+                {/* Gender & Demographics */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="flex flex-col gap-1">
+                    <label style={{ color: 'var(--text-muted)' }} className="text-[11px] uppercase tracking-wider">
+                      Gender
+                    </label>
+                    <select
+                      value={calcGender}
+                      onChange={(e) => setCalcGender(e.target.value as 'male' | 'female')}
+                      style={{
+                        backgroundColor: 'var(--bg-secondary)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border)',
+                      }}
+                      className="rounded-lg px-2.5 py-2 text-xs outline-none"
+                    >
+                      <option value="male">Male</option>
+                      <option value="female">Female</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label style={{ color: 'var(--text-muted)' }} className="text-[11px] uppercase tracking-wider">
+                      Height (cm)
+                    </label>
+                    <input
+                      type="number"
+                      value={calcHeightCm}
+                      onChange={(e) => setCalcHeightCm(e.target.value)}
+                      style={{
+                        backgroundColor: 'var(--bg-secondary)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border)',
+                      }}
+                      className="rounded-lg px-2.5 py-2 text-xs outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label style={{ color: 'var(--text-muted)' }} className="text-[11px] uppercase tracking-wider">
+                      Weight (kg)
+                    </label>
+                    <input
+                      type="number"
+                      value={calcWeightKg}
+                      onChange={(e) => setCalcWeightKg(e.target.value)}
+                      style={{
+                        backgroundColor: 'var(--bg-secondary)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border)',
+                      }}
+                      className="rounded-lg px-2.5 py-2 text-xs outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Body Fat % Optional */}
+                <div className="flex items-center justify-between">
+                  <label style={{ color: 'var(--text-muted)' }} className="text-xs">
+                    Estimated Body Fat % (Optional)
+                  </label>
+                  <input
+                    type="number"
+                    value={calcBfPct}
+                    onChange={(e) => setCalcBfPct(e.target.value)}
+                    placeholder="e.g. 15"
+                    style={{
+                      backgroundColor: 'var(--bg-secondary)',
+                      color: 'var(--text-primary)',
+                      border: '1px solid var(--border)',
+                    }}
+                    className="w-24 rounded-lg px-2.5 py-1.5 text-xs outline-none text-right"
+                  />
+                </div>
+
+                {/* Rate Selection Presets */}
+                <div className="flex flex-col gap-1.5">
+                  <label style={{ color: 'var(--text-muted)' }} className="text-xs font-medium uppercase tracking-wider">
+                    Rate of Weight Change
+                  </label>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                    {[
+                      { rate: -0.75 as GoalRateKgPerWeek, label: '-0.75kg' },
+                      { rate: -0.5 as GoalRateKgPerWeek, label: '-0.5kg' },
+                      { rate: -0.25 as GoalRateKgPerWeek, label: '-0.25kg' },
+                      { rate: 0 as GoalRateKgPerWeek, label: 'Maintain' },
+                      { rate: 0.25 as GoalRateKgPerWeek, label: '+0.25kg' },
+                      { rate: 0.5 as GoalRateKgPerWeek, label: '+0.5kg' },
+                    ].map(({ rate, label }) => (
+                      <button
+                        key={rate}
+                        type="button"
+                        onClick={() => setCalcRate(rate)}
+                        style={
+                          calcRate === rate
+                            ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                            : { backgroundColor: 'var(--bg-secondary)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
+                        }
+                        className="py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Macro Distribution Presets */}
+                <div className="flex flex-col gap-1.5">
+                  <label style={{ color: 'var(--text-muted)' }} className="text-xs font-medium uppercase tracking-wider">
+                    Macro Distribution Preset
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'high_protein' as const, label: 'High Protein (40/35/25)' },
+                      { id: 'balanced' as const, label: 'Balanced (30/40/30)' },
+                      { id: 'low_carb' as const, label: 'Low Carb (40/20/40)' },
+                    ].map(({ id, label }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setCalcPreset(id)}
+                        style={
+                          calcPreset === id
+                            ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                            : { backgroundColor: 'var(--bg-secondary)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
+                        }
+                        className="py-2 px-1 rounded-lg text-[11px] font-semibold text-center transition-colors"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Apply Calculated Targets Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const h = parseFloat(calcHeightCm) || 178
+                    const w = parseFloat(calcWeightKg) || 80
+                    const bf = calcBfPct ? parseFloat(calcBfPct) : undefined
+                    const bmrTdee = calculateBaselineTDEE({
+                      gender: calcGender,
+                      heightCm: h,
+                      weightKg: w,
+                      bodyFatPct: bf,
+                    })
+                    const targetCalories = calculateTargetCaloriesFromRate(bmrTdee, calcRate)
+                    const preset = MACRO_PRESETS[calcPreset]
+                    const macros = calculateMacrosFromPercentages(
+                      targetCalories,
+                      preset.proteinPct,
+                      preset.carbsPct,
+                      preset.fatPct
+                    )
+
+                    setPhaseForm((f) => ({
+                      ...f,
+                      train_calories: String(macros.calories),
+                      train_protein_g: String(macros.protein_g),
+                      train_carbs_g: String(macros.carbs_g),
+                      train_fat_g: String(macros.fat_g),
+                      rest_calories: String(macros.calories),
+                      rest_protein_g: String(macros.protein_g),
+                      rest_carbs_g: String(macros.carbs_g),
+                      rest_fat_g: String(macros.fat_g),
+                    }))
+                    setCalculatorOpen(false)
+                  }}
+                  style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+                  className="rounded-xl py-2.5 text-xs font-semibold text-center transition-opacity active:opacity-80"
+                >
+                  Apply Calculated Targets to Phase
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Training targets */}
           <div
             style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
@@ -554,6 +868,9 @@ function PhasePageContent() {
               </div>
             </div>
           </div>
+
+          {/* Interactive Weight Tracking Chart */}
+          <WeightChart logs={weightLogs} activePhase={activePhase} />
 
           {/* Training targets */}
           <div

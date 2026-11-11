@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
-import { pb, formatWeightLogPayload } from '@/lib/pocketbase'
+import { pb, formatWeightLogPayload, localStore, GUEST_USER_ID } from '@/lib/pocketbase'
 import type { WeightLog } from '@/lib/pocketbase'
 import { calculateEMASeries, predictNextEMA } from '@/lib/ema'
 import type { WeightEntry } from '@/lib/ema'
@@ -52,8 +52,10 @@ export default function WeightLogPage() {
       : null
 
   const handleSubmit = async () => {
-    const userId = pb.authStore.model?.id || user?.id
-    if (!userId || !pb.authStore.isValid) {
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    const userId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
+
+    if (!isGuest && (!userId || !pb.authStore.isValid)) {
       setError('Session expired. Please log in again.')
       return
     }
@@ -67,6 +69,60 @@ export default function WeightLogPage() {
 
     try {
       const today = todayDateString()
+
+      if (isGuest) {
+        // Guest mode - local storage pipeline
+        const historical = localStore
+          .getWeightLogs()
+          .filter((l) => !l.date.startsWith(today))
+          .sort((a, b) => a.date.localeCompare(b.date))
+
+        const entries: WeightEntry[] = historical.map((l) => ({
+          date: l.date,
+          weight_kg: l.weight_kg,
+          is_cycle_day1: l.is_cycle_day1,
+        }))
+        entries.push({
+          date: `${today} 00:00:00`,
+          weight_kg: parsedWeight,
+          is_cycle_day1: isCycleDay1,
+        })
+
+        let trendWeight: number
+        let emaSpanUsed: number
+
+        if (entries.length === 1) {
+          trendWeight = Math.round(parsedWeight * 100) / 100
+          emaSpanUsed = span
+        } else {
+          const series = calculateEMASeries(entries, span, user?.cycle_tracking_enabled ?? false)
+          const todayResult = series[series.length - 1]
+          trendWeight = todayResult.trend_weight_kg
+          emaSpanUsed = todayResult.ema_span_used
+        }
+
+        const logRecord: WeightLog = {
+          id: `guest-weight-${Date.now()}`,
+          collectionId: 'weight_logs',
+          collectionName: 'weight_logs',
+          created: new Date().toISOString(),
+          updated: new Date().toISOString(),
+          user: GUEST_USER_ID,
+          date: `${today} 00:00:00`,
+          weight_kg: parsedWeight,
+          trend_weight_kg: trendWeight,
+          ema_span_used: emaSpanUsed,
+          is_cycle_day1: isCycleDay1,
+          notes: notes.trim() || undefined,
+          bf_pct: bfPct.trim() ? parseFloat(bfPct) : undefined,
+          waist_cm: waistCm.trim() ? parseFloat(waistCm) : undefined,
+          muscle_kg: muscleMassKg.trim() ? parseFloat(muscleMassKg) : undefined,
+        }
+
+        localStore.saveWeightLog(logRecord)
+        router.push('/dashboard')
+        return
+      }
 
       // Fetch recent logs to compute EMA (exclude today if present)
       const result = await pb.collection('weight_logs').getList(1, 30, {

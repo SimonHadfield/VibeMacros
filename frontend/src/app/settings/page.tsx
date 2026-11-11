@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
-import { pb } from '@/lib/pocketbase'
+import { pb, localStore } from '@/lib/pocketbase'
 import type { AccentTheme } from '@/lib/pocketbase'
 import { injectTheme, persistTheme } from '@/lib/theme'
 import { calcProteinGoal } from '@/lib/macros'
@@ -54,6 +54,7 @@ export default function SettingsPage() {
 
   const [displayName,   setDisplayName]   = useState('')
   const [accentTheme,   setAccentTheme]   = useState<AccentTheme>('electric_blue')
+  const [country,       setCountry]       = useState('UK')
   const [proteinMethod, setProteinMethod] = useState<ProteinGoalMethod>('g_per_kg')
   const [proteinValue,  setProteinValue]  = useState('2.2')
   const [emaSpan,       setEmaSpan]       = useState('7')
@@ -69,6 +70,7 @@ export default function SettingsPage() {
     if (!user) return
     setDisplayName(user.display_name ?? '')
     setAccentTheme(user.accent_theme ?? 'electric_blue')
+    setCountry(user.country ?? 'UK')
     setProteinMethod(user.protein_goal_method ?? 'g_per_kg')
     setProteinValue(String(user.protein_goal_value ?? 2.2))
     setEmaSpan(String(user.ema_span_default ?? 7))
@@ -110,12 +112,24 @@ export default function SettingsPage() {
       const finalEma = isNaN(parsedEma) ? (user.ema_span_default || 7) : Math.max(3, Math.min(30, parsedEma))
       const finalProt = isNaN(parsedProt) ? (user.protein_goal_value || 2.2) : parsedProt
 
-      let updatedUser: any = null
-      if (pb.authStore.isValid && user.id) {
+      const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+      if (isGuest) {
+        localStore.saveGuestProfile({
+          display_name: displayName.trim() || user.display_name,
+          accent_theme: accentTheme,
+          country,
+          protein_goal_method: proteinMethod,
+          protein_goal_value: finalProt,
+          ema_span_default: finalEma,
+          cycle_tracking_enabled: cycleTracking,
+        })
+        await refreshUser()
+      } else if (user.id) {
         try {
-          updatedUser = await pb.collection('users').update(user.id, {
+          const updatedUser = await pb.collection('users').update(user.id, {
             display_name:           displayName.trim() || user.display_name,
             accent_theme:           accentTheme,
+            country,
             sex:                    user.sex || 'male',
             protein_goal_method:    proteinMethod,
             protein_goal_value:     finalProt,
@@ -188,6 +202,35 @@ export default function SettingsPage() {
               className="flex-1 text-sm outline-none"
               placeholder="Display name"
             />
+          </div>
+
+          {/* Country Selection for Open Food Facts */}
+          <div
+            style={{ borderBottom: '1px solid var(--border)' }}
+            className="flex items-center px-4 py-3 gap-3"
+          >
+            <label style={{ color: 'var(--text-muted)' }} className="text-sm w-16 shrink-0">
+              Country
+            </label>
+            <select
+              value={country}
+              onChange={(e) => setCountry(e.target.value)}
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                color: 'var(--text-primary)',
+                border: '1px solid var(--border)',
+              }}
+              className="rounded-lg px-3 py-1.5 text-sm outline-none cursor-pointer"
+            >
+              <option value="UK">United Kingdom (UK)</option>
+              <option value="US">United States (US)</option>
+              <option value="CA">Canada (CA)</option>
+              <option value="AU">Australia (AU)</option>
+              <option value="DE">Germany (DE)</option>
+              <option value="FR">France (FR)</option>
+              <option value="ES">Spain (ES)</option>
+              <option value="IT">Italy (IT)</option>
+            </select>
           </div>
 
           <div className="px-4 py-3">

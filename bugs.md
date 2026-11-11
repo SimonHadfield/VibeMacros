@@ -17,6 +17,7 @@ This document tracks identified bugs, their root causes, implementation fixes, a
 | **BUG-007** | Phase Page Client-Side Crash on Missing `protein_goal_method` | Frontend / Core Logic | 🟢 Resolved | Defensive defaulting in `calcProteinGoal`, added React `ErrorBoundary` wrapper |
 | **BUG-008** | Open Food Facts Search Static Results & Malformed Query String | Frontend / Integration | 🟢 Resolved | Switched to `/cgi/search.pl` with explicit CGI params & URL encoding |
 | **BUG-009** | Settings Save Toast Flicker on Remote/Offline Record Update | Frontend / UX | 🟢 Resolved | Clean async update handling with non-critical authStore sync rejection suppression |
+| **BUG-010** | Guest / Offline Mode Session Guard Blocked Logging | Frontend / LocalStore | 🟢 Resolved | Route guest logging directly to `localStore` bypassing PocketBase auth checks |
 
 ---
 
@@ -131,4 +132,16 @@ This document tracks identified bugs, their root causes, implementation fixes, a
 - **Fix:**
   - Cleanly handled `pb.collection('users').update(...)` inside a guarded block with non-critical authStore sync suppression.
   - Implemented offline-first capability in `frontend/src/lib/local-storage.ts` and `frontend/src/lib/pocketbase.ts` (`withOfflineFallback`), allowing settings and theme preferences to apply immediately regardless of server latency or connectivity.
+- **Status:** 🟢 **Resolved**
+
+---
+
+### BUG-010: Guest / Offline Mode Session Guard Blocked Logging
+- **Reported Behavior:** In Guest / Offline mode, attempting to log weight (`/log/weight`) or food (`/log/meal`) showed red banners with `"Session expired. Please log in again."`.
+- **Root Cause:** Strict checks `if (!userId || !pb.authStore.isValid)` blocked requests before local fallback could execute when no remote PocketBase JWT was present in the auth store.
+- **Fix:**
+  - Updated handlers in `log/weight/page.tsx` and `log/meal/page.tsx` to detect guest mode via `localStore.isGuestMode()` or `!pb.authStore.isValid`.
+  - When in Guest mode, bypass network REST calls and route records directly to `localStore.saveWeightLog`, `localStore.saveMealLog`, and `localStore.saveFoodItem`.
+  - Updated `usePhase` and `useWeightTrend` to load guest data synchronously from `localStorage`.
+- **Automated Verification:** Added integration tests in `tests/integration/v2-smoke.test.ts` verifying guest profile initialization and offline persistence of weight logs, meal logs, and food items.
 - **Status:** 🟢 **Resolved**

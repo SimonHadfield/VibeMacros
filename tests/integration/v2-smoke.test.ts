@@ -6,6 +6,7 @@ import {
   formatMealLogPayload,
   buildFoodSearchFilter,
 } from '../../frontend/src/lib/types'
+import { localStore, GUEST_USER_ID, DEFAULT_GUEST_PROFILE } from '../../frontend/src/lib/local-storage'
 import {
   injectTheme,
   getPersistedTheme,
@@ -528,5 +529,93 @@ describe('Food Search State Machine: onChange switches mode from recent to searc
     handleInputChange('Lidl')
     expect(query).toBe('Lidl')
     expect(mode).toBe('search')
+  })
+})
+
+// --- Guest Mode Offline Persistence Smoke Test ---
+describe('Guest Mode: On-device offline persistence without active auth session', () => {
+  beforeEach(() => {
+    // Clear storage before each test
+    localStore.clearGuestData()
+  })
+
+  it('enables guest mode and initializes default guest profile', () => {
+    expect(localStore.isGuestMode()).toBe(false)
+    localStore.setGuestMode(true)
+    expect(localStore.isGuestMode()).toBe(true)
+
+    const profile = localStore.getGuestProfile()
+    expect(profile).not.toBeNull()
+    expect(profile!.id).toBe(GUEST_USER_ID)
+    expect(profile!.display_name).toBe('Local Athlete')
+    expect(profile!.country).toBe('UK')
+  })
+
+  it('successfully persists and retrieves weight logs offline in guest mode', () => {
+    localStore.setGuestMode(true)
+    const log = {
+      id: 'guest-weight-1',
+      collectionId: 'weight_logs',
+      collectionName: 'weight_logs',
+      created: new Date().toISOString(),
+      updated: new Date().toISOString(),
+      user: GUEST_USER_ID,
+      date: '2026-03-15 00:00:00',
+      weight_kg: 82.5,
+      trend_weight_kg: 82.5,
+      ema_span_used: 7,
+    }
+
+    localStore.saveWeightLog(log)
+    const logs = localStore.getWeightLogs()
+    expect(logs).toHaveLength(1)
+    expect(logs[0].weight_kg).toBe(82.5)
+    expect(logs[0].user).toBe(GUEST_USER_ID)
+  })
+
+  it('successfully persists and retrieves meal logs and food items offline in guest mode', () => {
+    localStore.setGuestMode(true)
+    const foodItem = {
+      id: 'guest-food-1',
+      collectionId: 'food_items',
+      collectionName: 'food_items',
+      created: new Date().toISOString(),
+      updated: new Date().toISOString(),
+      created_by: GUEST_USER_ID,
+      name: 'Organic Rolled Oats',
+      calories_per_100g: 375,
+      protein_per_100g: 13,
+      carbs_per_100g: 62,
+      fat_per_100g: 7,
+      default_serving_g: 100,
+      source: 'manual' as const,
+    }
+    localStore.saveFoodItem(foodItem)
+
+    const mealLog = {
+      id: 'guest-meal-1',
+      collectionId: 'meal_logs',
+      collectionName: 'meal_logs',
+      created: new Date().toISOString(),
+      updated: new Date().toISOString(),
+      user: GUEST_USER_ID,
+      food_item: foodItem.id,
+      date: '2026-03-15 00:00:00',
+      meal_slot: 'breakfast' as const,
+      amount_g: 80,
+      calories: 300,
+      protein_g: 10.4,
+      carbs_g: 49.6,
+      fat_g: 5.6,
+      is_training_day: false,
+    }
+    localStore.saveMealLog(mealLog)
+
+    const savedFoods = localStore.getFoodItems()
+    const savedMeals = localStore.getMealLogs()
+    expect(savedFoods).toHaveLength(1)
+    expect(savedMeals).toHaveLength(1)
+    expect(savedMeals[0].food_item).toBe('guest-food-1')
+    expect(savedMeals[0].calories).toBe(300)
   })
 })

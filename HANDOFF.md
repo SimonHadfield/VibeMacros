@@ -3,7 +3,7 @@
 ## 1. Project Overview & Architecture
 - Self-hosted personal calorie & macro tracking PWA / Android hybrid app built with Next.js (Frontend), Capacitor 6 (Android native wrapper), and PocketBase SQLite (Backend).
 - Zero subscription fees, privacy-first (partner mode hides raw weight & meals), adherence-neutral dark UI.
-- All test suites passing: 141/141 automated tests (7 suites) via Jest + `ts-jest`.
+- All test suites passing: 150/150 automated tests (7 suites) via Jest + `ts-jest`.
 - Bug tracking checklist maintained in [`bugs.md`](file:///a:/dev/VibeMacros/bugs.md).
 
 ## 2. Completed Features & Edge Cases Handled
@@ -56,8 +56,25 @@
   $$\text{TDEE} = \bar{\text{Calories}} - \left(\frac{\Delta \text{Trend Weight} \times 7700}{N_{\text{days}}}\right)$$
   Includes adherence-neutral mathematical target recommendations for cut, bulk, maintenance, and recomp phases.
 
+- **Guest Mode Offline Session Guard Fix (BUG-010):**
+  - Updated `/log/weight` and `/log/meal` to check `localStore.isGuestMode()` or `!pb.authStore.isValid`, routing save actions directly to `localStore` without displaying false session expired errors.
+  - Enabled full offline meal logging, quick add, weight logging, and phase creation in guest mode.
+- **Dashboard Macro Card UI Scaling:**
+  - Compacted the macro cards in `components/macro-card.tsx` and `app/dashboard/page.tsx`: decreased padding, reduced font sizes (`text-2xl sm:text-3xl`), and rendered percentage completions inline with the macro labels.
+- **Country Selection & Open Food Facts Localization:**
+  - Added `country` preference to user profiles (defaulting to `'UK'`), selectable during sign-up (`/signup`), guest mode, and settings (`/settings`).
+  - Updated `searchOpenFoodFacts(query, limit, country)` to append `country=${countryCode}&lc=${langCode}` to Open Food Facts CGI search queries.
+- **Interactive Weight Tracking Graph (`components/weight-chart.tsx`):**
+  - Built interactive SVG chart embedded inside `/phase`, displaying scale weight points vs. smoothed EMA trend weight lines.
+  - Features range filters: Current Phase, 1W, 1M, 3M, 6M, 1Y, and All Time.
+  - Handles single-entry first weigh-in edge cases and renders a horizontal dashed target line for `goal_weight_kg`.
+- **Smart Macro Target Calculator & Demographic Presets:**
+  - Integrated demographic baseline TDEE calculator (Mifflin-St Jeor / Katch-McArdle) with weekly rate options (`-0.75kg` to `+0.5kg/wk`).
+  - Added macro distribution presets (Balanced `30/40/30`, High Protein `40/35/25`, Low Carb `40/20/40`) with 4P + 4C + 9F caloric validation.
+  - Provided direct single-tap target application to `/phase`.
+
 ## 3. Active Branch & Status
-- Current branch: `fix/phase-crash-off-search-local-architecture`. Clean working tree, all 141 tests passing across 7 suites, 0 TypeScript errors. Static export and Capacitor Android platform synced cleanly.
+- Current branch: `feat/guest-weightchart-macrocalculator-country`. Clean working tree, all 150 tests passing across 7 suites, 0 TypeScript errors. Next.js static export build and Capacitor Android platform synced cleanly.
 
 ## 4. Developer Workflow Steps (Android Hardware & Local Testing)
 When making changes for Android hardware builds:

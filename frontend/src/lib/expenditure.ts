@@ -223,3 +223,149 @@ export function calculateRecommendedTargets(
     rationale,
   };
 }
+
+// =============================================================================
+// Demographic Baseline TDEE & Smart Macro Target Estimators
+// =============================================================================
+
+export interface BaselineDemographics {
+  gender: 'male' | 'female';
+  heightCm: number;
+  weightKg: number;
+  age?: number;
+  bodyFatPct?: number;
+  activityMultiplier?: number; // 1.2 sedentary to 1.75 very active (default 1.375 light)
+}
+
+/**
+ * Calculates baseline resting metabolic rate (BMR) using Mifflin-St Jeor,
+ * or Katch-McArdle if bodyFatPct is provided.
+ */
+export function calculateBaselineBMR(demographics: BaselineDemographics): number {
+  const { gender, heightCm, weightKg, age = 28, bodyFatPct } = demographics;
+
+  // Katch-McArdle if body fat percentage is known
+  if (typeof bodyFatPct === 'number' && bodyFatPct > 3 && bodyFatPct < 60) {
+    const leanMassKg = weightKg * (1 - bodyFatPct / 100);
+    return Math.round(370 + 21.6 * leanMassKg);
+  }
+
+  // Mifflin-St Jeor formula
+  // Men: BMR = 10W + 6.25H - 5A + 5
+  // Women: BMR = 10W + 6.25H - 5A - 161
+  const s = gender === 'female' ? -161 : 5;
+  const bmr = 10 * weightKg + 6.25 * heightCm - 5 * age + s;
+  return Math.round(bmr);
+}
+
+/**
+ * Calculates baseline TDEE from demographics and activity multiplier.
+ */
+export function calculateBaselineTDEE(demographics: BaselineDemographics): number {
+  const bmr = calculateBaselineBMR(demographics);
+  const mult = demographics.activityMultiplier ?? 1.375; // standard light activity baseline
+  return Math.round(bmr * mult);
+}
+
+export type GoalRateKgPerWeek = -0.75 | -0.5 | -0.25 | 0 | 0.25 | 0.5;
+
+/**
+ * Calculates daily calorie target given baseline TDEE and weekly rate of weight change:
+ * Daily Calorie Target = TDEE + (Goal Rate kg/wk * 1100 kcal/day)
+ * (7700 kcal / 7 days = 1100 kcal per 1 kg of weekly change).
+ */
+export function calculateTargetCaloriesFromRate(
+  tdee: number,
+  goalRateKgPerWeek: number
+): number {
+  const dailyDelta = Math.round(goalRateKgPerWeek * 1100);
+  return Math.max(1000, tdee + dailyDelta);
+}
+
+export interface MacroDistributionPreset {
+  name: string;
+  proteinPct: number;
+  carbsPct: number;
+  fatPct: number;
+}
+
+export const MACRO_PRESETS: Record<'balanced' | 'high_protein' | 'low_carb', MacroDistributionPreset> = {
+  balanced: {
+    name: 'Balanced',
+    proteinPct: 30,
+    carbsPct: 40,
+    fatPct: 30,
+  },
+  high_protein: {
+    name: 'High Protein',
+    proteinPct: 40,
+    carbsPct: 35,
+    fatPct: 25,
+  },
+  low_carb: {
+    name: 'Low Carb',
+    proteinPct: 40,
+    carbsPct: 20,
+    fatPct: 40,
+  },
+};
+
+export interface MacroTargetGrams {
+  calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  calculatedCalories: number;
+  isValid: boolean;
+  calorieDifference: number;
+}
+
+/**
+ * Derives macro grams from target calories and macro percentages,
+ * ensuring integer rounding while keeping calories balanced:
+ * Protein: 4 kcal/g, Carbs: 4 kcal/g, Fat: 9 kcal/g.
+ */
+export function calculateMacrosFromPercentages(
+  calories: number,
+  proteinPct: number,
+  carbsPct: number,
+  fatPct: number
+): MacroTargetGrams {
+  const protein_g = Math.round((calories * (proteinPct / 100)) / 4);
+  const fat_g = Math.round((calories * (fatPct / 100)) / 9);
+  // Remainder to carbs or direct calculation
+  const carbs_g = Math.round((calories * (carbsPct / 100)) / 4);
+
+  const calculatedCalories = 4 * protein_g + 4 * carbs_g + 9 * fat_g;
+  const calorieDifference = Math.abs(calculatedCalories - calories);
+  const isValid = calorieDifference <= 10;
+
+  return {
+    calories,
+    protein_g,
+    carbs_g,
+    fat_g,
+    calculatedCalories,
+    isValid,
+    calorieDifference,
+  };
+}
+
+/**
+ * Validates that macro grams (4*P + 4*C + 9*F) equal target calories (+-5 kcal).
+ */
+export function validateMacroCalories(
+  calories: number,
+  protein_g: number,
+  carbs_g: number,
+  fat_g: number,
+  tolerance: number = 5
+): { isValid: boolean; calculatedCalories: number; diff: number } {
+  const calculatedCalories = 4 * protein_g + 4 * carbs_g + 9 * fat_g;
+  const diff = Math.abs(calculatedCalories - calories);
+  return {
+    isValid: diff <= tolerance,
+    calculatedCalories,
+    diff,
+  };
+}

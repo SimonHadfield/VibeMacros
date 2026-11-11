@@ -449,15 +449,32 @@ describe('Open Food Facts: searchOpenFoodFacts', () => {
     )
   })
 
-  it('properly encodes special characters in search terms', async () => {
+  it('properly encodes special characters in search terms and attaches country parameters', async () => {
     const mockFetch = jest.fn().mockResolvedValue({
       ok: true,
       json: jest.fn().mockResolvedValue({ products: [] }),
     })
 
-    await searchOpenFoodFacts('ben & jerry’s / cookie dough', 20, mockFetch as unknown as typeof fetch)
+    await searchOpenFoodFacts('ben & jerry’s / cookie dough', 20, 'UK', mockFetch as unknown as typeof fetch)
     expect(mockFetch).toHaveBeenCalledWith(
       expect.stringContaining('search_terms=ben%20%26%20jerry%E2%80%99s%20%2F%20cookie%20dough'),
+      expect.anything()
+    )
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('country=uk&lc=en'),
+      expect.anything()
+    )
+  })
+
+  it('correctly formats US locale parameters for open food facts search', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockResolvedValue({ products: [] }),
+    })
+
+    await searchOpenFoodFacts('milk', 20, 'US', mockFetch as unknown as typeof fetch)
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('country=us&lc=en'),
       expect.anything()
     )
   })

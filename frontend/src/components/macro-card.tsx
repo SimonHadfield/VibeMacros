@@ -31,37 +31,47 @@ export function MacroCard({ consumed, remaining, pct, unit, prominent = false }:
         backgroundColor: 'var(--bg-card)',
         border: '1px solid var(--border)',
       }}
-      className="w-full rounded-2xl p-5 text-left transition-opacity active:opacity-80 select-none"
+      className="w-full rounded-2xl p-3.5 sm:p-4 text-left transition-opacity active:opacity-80 select-none"
       aria-label={`Tap to toggle between remaining and consumed ${unit}`}
     >
-      {/* Value + label */}
-      <div className="flex items-end gap-2 mb-3">
-        <AnimatePresence mode="wait">
-          <motion.span
-            key={`${view}-${displayValue}`}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.18 }}
-            style={{ color: 'var(--text-primary)' }}
-            className={prominent ? 'text-5xl font-bold tabular-nums' : 'text-4xl font-bold tabular-nums'}
-          >
-            {Math.round(displayValue)}
-          </motion.span>
-        </AnimatePresence>
-        <AnimatePresence mode="wait">
-          <motion.span
-            key={`${view}-label`}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            style={{ color: 'var(--text-muted)' }}
-            className="text-sm pb-1.5"
-          >
-            {label}
-          </motion.span>
-        </AnimatePresence>
+      {/* Value + label + inline percentage */}
+      <div className="flex items-baseline justify-between mb-2">
+        <div className="flex items-baseline gap-1.5 min-w-0">
+          <AnimatePresence mode="wait">
+            <motion.span
+              key={`${view}-${displayValue}`}
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.15 }}
+              style={{ color: 'var(--text-primary)' }}
+              className={prominent ? 'text-2xl sm:text-3xl font-bold tabular-nums' : 'text-xl sm:text-2xl font-bold tabular-nums'}
+            >
+              {Math.round(displayValue)}
+            </motion.span>
+          </AnimatePresence>
+          <AnimatePresence mode="wait">
+            <motion.span
+              key={`${view}-label`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.15 }}
+              style={{ color: 'var(--text-muted)' }}
+              className="text-xs sm:text-sm truncate"
+            >
+              {label}
+            </motion.span>
+          </AnimatePresence>
+        </div>
+
+        {/* Inline percentage pill */}
+        <span
+          style={{ color: 'var(--accent)' }}
+          className="text-xs font-semibold tabular-nums ml-2 shrink-0"
+        >
+          {pctDisplay}%
+        </span>
       </div>
 
       {/* Progress bar */}
@@ -78,11 +88,6 @@ export function MacroCard({ consumed, remaining, pct, unit, prominent = false }:
           className="h-full rounded-full"
         />
       </div>
-
-      {/* Percentage */}
-      <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-2">
-        {pctDisplay}%
-      </p>
     </button>
   )
 }

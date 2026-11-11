@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { usePhase } from '@/hooks/usePhase'
-import { pb, formatMealLogPayload, buildFoodSearchFilter } from '@/lib/pocketbase'
+import { pb, formatMealLogPayload, buildFoodSearchFilter, localStore, GUEST_USER_ID } from '@/lib/pocketbase'
 import type { FoodItem, MealLog } from '@/lib/pocketbase'
 import { scaleMacros } from '@/lib/macros'
 import type { MacroTotals } from '@/lib/macros'
@@ -303,6 +303,30 @@ export default function MealLogPage() {
     let cancelled = false
     const loadRecent = async () => {
       try {
+        const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+        if (isGuest) {
+          const guestMealLogs = localStore.getMealLogs()
+          const seen = new Set<string>()
+          const foods: FoodItem[] = []
+          for (let i = guestMealLogs.length - 1; i >= 0; i--) {
+            const log = guestMealLogs[i]
+            const fid = log.food_item || log.id
+            if (fid && !seen.has(fid) && log.expand?.food_item) {
+              seen.add(fid)
+              foods.push(log.expand.food_item)
+              if (foods.length >= 10) break
+            }
+          }
+          if (!cancelled) {
+            setRecentFoods(foods)
+            setRecentLoaded(true)
+            if (foods.length > 0 && mode === 'search' && query === '') {
+              setMode('recent')
+            }
+          }
+          return
+        }
+
         const userId = pb.authStore.model?.id ?? user.id
         const result = await pb.collection('meal_logs').getList(1, 60, {
           filter: pb.filter('user = {:userId} && food_item != ""', { userId }),
@@ -349,15 +373,32 @@ export default function MealLogPage() {
       setIsSearching(true)
 
       try {
-        // 1. Search local PocketBase library
-        const localPromise = pb.collection('food_items').getList(1, 20, {
-          filter: buildFoodSearchFilter(cleanQuery),
-          sort: '+name',
-        }).then((res) => res.items as FoodItem[]).catch(() => [] as FoodItem[])
+        const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+
+        // 1. Search local PocketBase library (or guest local food items)
+        const localPromise = isGuest
+          ? Promise.resolve(
+              localStore
+                .getFoodItems()
+                .filter(
+                  (f) =>
+                    f.name.toLowerCase().includes(cleanQuery.toLowerCase()) ||
+                    (f.brand && f.brand.toLowerCase().includes(cleanQuery.toLowerCase()))
+                )
+            )
+          : pb
+              .collection('food_items')
+              .getList(1, 20, {
+                filter: buildFoodSearchFilter(cleanQuery),
+                sort: '+name',
+              })
+              .then((res) => res.items as FoodItem[])
+              .catch(() => [] as FoodItem[])
 
         // 2. Search Open Food Facts if query is at least 2 characters (or zero local results)
+        const countryCode = user.country || 'UK'
         const offPromise = cleanQuery.length >= 2
-          ? searchOpenFoodFacts(cleanQuery, 10).catch(() => [] as ExternalFoodItem[])
+          ? searchOpenFoodFacts(cleanQuery, 10, countryCode).catch(() => [] as ExternalFoodItem[])
           : Promise.resolve([] as ExternalFoodItem[])
 
         const [localRes, offRes] = await Promise.all([localPromise, offPromise])
@@ -402,8 +443,9 @@ export default function MealLogPage() {
   // ── Log a food item (Local or Open Food Facts with Auto-Caching) ──
   const handleLogFood = useCallback(
     async (food: UnifiedFoodItem, grams: number, slot: MealLog['meal_slot']) => {
-      const currentUserId = pb.authStore.model?.id || user?.id
-      if (!currentUserId || !pb.authStore.isValid) {
+      const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+      const currentUserId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
+      if (!isGuest && (!currentUserId || !pb.authStore.isValid)) {
         setLogError('Session expired. Please log in again.')
         return
       }
@@ -412,6 +454,66 @@ export default function MealLogPage() {
 
       try {
         let foodItemId = food.id
+
+        if (isGuest) {
+          const macros = scaleMacros(foodToScaleInput(food), grams)
+          if (!foodItemId) {
+            const guestFood: FoodItem = {
+              id: `guest-food-${Date.now()}`,
+              collectionId: 'food_items',
+              collectionName: 'food_items',
+              created: new Date().toISOString(),
+              updated: new Date().toISOString(),
+              created_by: GUEST_USER_ID,
+              name: food.name.trim(),
+              brand: food.brand?.trim() || undefined,
+              calories_per_100g: food.calories_per_100g,
+              protein_per_100g: food.protein_per_100g,
+              carbs_per_100g: food.carbs_per_100g ?? 0,
+              fat_per_100g: food.fat_per_100g ?? 0,
+              fibre_per_100g: food.fibre_per_100g,
+              default_serving_g: food.default_serving_g ?? 100,
+              serving_label: food.serving_label,
+              source: food.source ?? 'open_food_facts',
+              barcode: food.barcode,
+            }
+            localStore.saveFoodItem(guestFood)
+            foodItemId = guestFood.id
+          }
+
+          const guestMealLog: MealLog = {
+            id: `guest-meal-${Date.now()}`,
+            collectionId: 'meal_logs',
+            collectionName: 'meal_logs',
+            created: new Date().toISOString(),
+            updated: new Date().toISOString(),
+            user: GUEST_USER_ID,
+            phase: activePhase?.id,
+            food_item: foodItemId,
+            date: `${todayDateString()} 00:00:00`,
+            meal_slot: slot,
+            amount_g: grams,
+            calories: macros.calories,
+            protein_g: macros.protein_g,
+            carbs_g: macros.carbs_g,
+            fat_g: macros.fat_g,
+            is_training_day: isTrainingDay,
+            expand: {
+              food_item: {
+                id: foodItemId,
+                name: food.name.trim(),
+                brand: food.brand?.trim() || undefined,
+                calories_per_100g: food.calories_per_100g,
+                protein_per_100g: food.protein_per_100g,
+                carbs_per_100g: food.carbs_per_100g ?? 0,
+                fat_per_100g: food.fat_per_100g ?? 0,
+              } as FoodItem,
+            },
+          }
+          localStore.saveMealLog(guestMealLog)
+          router.push('/dashboard')
+          return
+        }
 
         // If from Open Food Facts and not yet saved in PocketBase, cache it now
         if (!foodItemId) {
@@ -526,8 +628,9 @@ export default function MealLogPage() {
 
   // ── Quick Add submit ──
   const handleQuickAdd = async () => {
-    const currentUserId = pb.authStore.model?.id || user?.id
-    if (!currentUserId || !pb.authStore.isValid) {
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    const currentUserId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
+    if (!isGuest && (!currentUserId || !pb.authStore.isValid)) {
       setQaError('Session expired. Please log in again.')
       return
     }
@@ -550,6 +653,53 @@ export default function MealLogPage() {
 
     try {
       const factor = 100 / grams
+
+      if (isGuest) {
+        const guestFood: FoodItem = {
+          id: `guest-qa-${Date.now()}`,
+          collectionId: 'food_items',
+          collectionName: 'food_items',
+          created: new Date().toISOString(),
+          updated: new Date().toISOString(),
+          created_by: GUEST_USER_ID,
+          name: qaName.trim(),
+          calories_per_100g: Math.round(calories * factor * 10) / 10,
+          protein_per_100g:  Math.round(protein  * factor * 10) / 10,
+          carbs_per_100g:    Math.round(carbs    * factor * 10) / 10,
+          fat_per_100g:      Math.round(fat      * factor * 10) / 10,
+          default_serving_g: grams,
+          source: 'quick_add',
+          barcode: qaBarcode,
+        }
+        localStore.saveFoodItem(guestFood)
+
+        const guestMealLog: MealLog = {
+          id: `guest-meal-qa-${Date.now()}`,
+          collectionId: 'meal_logs',
+          collectionName: 'meal_logs',
+          created: new Date().toISOString(),
+          updated: new Date().toISOString(),
+          user: GUEST_USER_ID,
+          phase: activePhase?.id,
+          food_item: guestFood.id,
+          quick_add_name: qaName.trim(),
+          date: `${todayDateString()} 00:00:00`,
+          meal_slot: qaSlot,
+          amount_g: grams,
+          calories,
+          protein_g: protein,
+          carbs_g: carbs,
+          fat_g: fat,
+          is_training_day: isTrainingDay,
+          expand: {
+            food_item: guestFood,
+          },
+        }
+        localStore.saveMealLog(guestMealLog)
+        router.push('/dashboard')
+        return
+      }
+
       const foodItem = await pb.collection('food_items').create({
         created_by: currentUserId,
         name: qaName.trim(),

@@ -20,6 +20,7 @@ export const DEFAULT_GUEST_PROFILE: UserProfile = {
   email: 'guest@vibemacros.local',
   display_name: 'Local Athlete',
   accent_theme: 'electric_blue',
+  country: 'UK',
   sex: 'male',
   protein_goal_method: 'g_per_kg',
   protein_goal_value: 2.2,

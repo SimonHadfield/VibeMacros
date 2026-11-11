@@ -7,7 +7,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { usePhase } from '@/hooks/usePhase'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
 import { MacroCard } from '@/components/macro-card'
-import { pb } from '@/lib/pocketbase'
+import { pb, localStore } from '@/lib/pocketbase'
 import type { MealLog, Phase } from '@/lib/pocketbase'
 import { calcMacroProgress, scaleMacros, selectDayTargets } from '@/lib/macros'
 import type { MacroTargets, MacroTotals, PhaseTargets } from '@/lib/macros'
@@ -136,14 +136,28 @@ export default function DashboardPage() {
   // Stable fetch function — queries meals for selectedDate
   const refetchLogs = useCallback(() => {
     if (!user) return
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    if (isGuest) {
+      const allGuestLogs = localStore.getMealLogs()
+      const dayLogs = allGuestLogs.filter((l) => l.date.slice(0, 10) === selectedDate.slice(0, 10))
+      setMealLogs(dayLogs)
+      setLogsLoading(false)
+      return
+    }
+
     const { start, end } = dateRange(selectedDate)
     pb.collection('meal_logs')
       .getList(1, 200, {
-        filter: `user = "${user.id}" && date >= "${start}" && date <= "${end}"`,
+        filter: pb.filter('user = {:userId} && date >= {:start} && date <= {:end}', {
+          userId: user.id,
+          start,
+          end,
+        }),
         sort:   'meal_slot,-id',
         expand: 'food_item',
       })
       .then((result) => setMealLogs(result.items as MealLog[]))
+      .catch(() => setMealLogs([]))
       .finally(() => setLogsLoading(false))
   }, [user, selectedDate])
 
@@ -155,7 +169,7 @@ export default function DashboardPage() {
 
   // Real-time subscription — re-fetch whenever any meal_log record changes
   useEffect(() => {
-    if (!user) return
+    if (!user || localStore.isGuestMode() || !pb.authStore.isValid) return
     const unsub = pb.collection('meal_logs').subscribe('*', () => refetchLogs())
     return () => { unsub.then((fn) => fn()) }
   }, [user, refetchLogs])
@@ -169,6 +183,16 @@ export default function DashboardPage() {
     setMealLogs((prev) => prev.filter((l) => l.id !== id))
     setConfirmDeleteId(null)
     setOpenMenuId(null)
+
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    if (isGuest) {
+      const remainingLogs = localStore.getMealLogs().filter((l) => l.id !== id)
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('vibemacros_guest_meal_logs', JSON.stringify(remainingLogs))
+      }
+      return
+    }
+
     try {
       await pb.collection('meal_logs').delete(id)
     } catch {
@@ -182,8 +206,24 @@ export default function DashboardPage() {
     const log = mealLogs.find((l) => l.id === editingLog.id)
     if (!log) return
 
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+
     // Quick-add entries have no food_item relation — only meal_slot can change
     if (!log.food_item) {
+      if (isGuest) {
+        const logs = localStore.getMealLogs()
+        const idx = logs.findIndex((l) => l.id === editingLog.id)
+        if (idx >= 0) {
+          logs[idx] = { ...logs[idx], meal_slot: editingLog.slot, updated: new Date().toISOString() }
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem('vibemacros_guest_meal_logs', JSON.stringify(logs))
+          }
+        }
+        setEditingLog(null)
+        setOpenMenuId(null)
+        refetchLogs()
+        return
+      }
       await pb.collection('meal_logs').update(editingLog.id, {
         meal_slot: editingLog.slot,
       })
@@ -197,6 +237,31 @@ export default function DashboardPage() {
     const amountG = parseFloat(editingLog.amountG)
     if (isNaN(amountG) || amountG <= 0) return
     const scaled: MacroTotals = scaleMacros(logPer100g(log), amountG)
+
+    if (isGuest) {
+      const logs = localStore.getMealLogs()
+      const idx = logs.findIndex((l) => l.id === editingLog.id)
+      if (idx >= 0) {
+        logs[idx] = {
+          ...logs[idx],
+          amount_g: amountG,
+          meal_slot: editingLog.slot,
+          calories: Math.round(scaled.calories),
+          protein_g: Math.round(scaled.protein_g * 10) / 10,
+          carbs_g: Math.round(scaled.carbs_g * 10) / 10,
+          fat_g: Math.round(scaled.fat_g * 10) / 10,
+          updated: new Date().toISOString(),
+        }
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem('vibemacros_guest_meal_logs', JSON.stringify(logs))
+        }
+      }
+      setEditingLog(null)
+      setOpenMenuId(null)
+      refetchLogs()
+      return
+    }
+
     await pb.collection('meal_logs').update(editingLog.id, {
       amount_g:  amountG,
       meal_slot: editingLog.slot,

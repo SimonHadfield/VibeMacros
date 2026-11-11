@@ -21,6 +21,7 @@ export interface UserProfile extends RecordModel {
   email: string
   display_name: string
   accent_theme: AccentTheme
+  country?: string
   sex: 'male' | 'female'
   height_cm?: number
   dob?: string
@@ -39,6 +40,7 @@ export interface Phase extends RecordModel {
   status: 'active' | 'completed' | 'archived'
   start_date: string
   end_date?: string
+  goal_weight_kg?: number
   train_calories: number
   train_protein_g: number
   train_carbs_g?: number
@@ -89,6 +91,7 @@ export interface PhaseInput {
   status: 'active' | 'completed' | 'archived'
   start_date: string
   end_date?: string | null
+  goal_weight_kg?: number | null
   train_calories: number
   train_protein_g: number
   train_carbs_g?: number | null
@@ -187,6 +190,10 @@ export function formatPhasePayload(input: PhaseInput): Record<string, unknown> {
 
   if (input.end_date && typeof input.end_date === 'string' && input.end_date.trim() !== '') {
     payload.end_date = input.end_date.trim()
+  }
+
+  if (typeof input.goal_weight_kg === 'number' && !isNaN(input.goal_weight_kg)) {
+    payload.goal_weight_kg = input.goal_weight_kg
   }
 
   if (typeof input.train_carbs_g === 'number' && !isNaN(input.train_carbs_g)) {

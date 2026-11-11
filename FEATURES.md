@@ -1,6 +1,6 @@
 # VibeMacros — Features Status & Development Roadmap
 
-> **Current Branch:** `fix/phase-crash-off-search-local-architecture`  
+> **Current Branch:** `feat/guest-weightchart-macrocalculator-country`  
 > **Base Release:** `v2.1.0`  
 > **Status:** Active Sprint  
 
@@ -10,35 +10,37 @@
 
 | Category | Feature | Status | Notes |
 |:---|:---|:---:|:---|
-| **Core Dashboard** | Calories remaining / consumed tap-toggle | 🟢 Complete | Framer motion animated numbers |
-| | Protein remaining / consumed tap-toggle | 🟢 Complete | Protein-first priority |
+| **Core Dashboard** | Calories remaining / consumed tap-toggle | 🟢 Complete | Compact card, framer motion animated numbers |
+| | Protein remaining / consumed tap-toggle | 🟢 Complete | Compact card, inline progress percentage |
 | | Training / Rest day macro switch | 🟢 Complete | Instant toggle on header |
 | | Yesterday's EMA trend weight & delta | 🟢 Complete | Color-coded trend indicators |
 | | Today's meal log grouped by slot | 🟢 Complete | Breakfast, lunch, dinner, snack, workout slots |
-| | Inline meal editing & deletion | 🟢 Complete | Dynamic recalculation on save |
+| | Inline meal editing & deletion | 🟢 Complete | Dynamic recalculation on save, offline guest support |
 | | Real-time live subscriptions | 🟢 Complete | PocketBase SSE updates across tabs/devices |
 | | Date navigation (view past/future days) | 🟢 Complete | `<` / `>` day stepper with date pill |
-| **Local-First & Offline** | Standalone Offline / Guest Mode | 🟢 Complete | Complete on-device storage adapter (`lib/local-storage.ts`) |
+| **Local-First & Offline** | Standalone Offline / Guest Mode | 🟢 Complete | Complete on-device storage adapter (`lib/local-storage.ts`), offline weight & meal logging |
 | | Server sync & offline fallback | 🟢 Complete | `withOfflineFallback` & `isServerReachable` wrappers (`lib/pocketbase.ts`) |
 | **Weight & Composition** | Daily fasted weigh-in | 🟢 Complete | Decimal keypad input |
 | | Exponential Moving Average (EMA) | 🟢 Complete | Span configurable (3–30 days, default 7); defensive zero-span & first-entry fallbacks |
 | | Female cycle-aware smoothing | 🟢 Complete | Span expands to 14 days for 5 days post Day 1 |
 | | Body composition (BF%, waist, muscle) | 🟢 Complete | Optional fields alongside weight |
 | | FFMI calculation & natural limits | 🟢 Complete | Formula: normalized to 1.8m height |
-| | Interactive 30/90-day weight charts | ⚪ Planned | Visual SVG/canvas trend charts |
+| | Interactive Weight Tracking Graph | 🟢 Complete | Interactive SVG chart (`components/weight-chart.tsx`) with 7 time ranges, goal line, single-dot edge case |
 | **Food & Meal Logging** | Quick-Add manual macro entry | 🟢 Complete | Normalizes to 100g base in DB |
 | | Recent foods list (last 10 per user) | 🟢 Complete | Fast one-tap repeat logging |
 | | Local food library search | 🟢 Complete | Queries PocketBase `food_items` via `buildFoodSearchFilter` |
-| | **Open Food Facts API integration** | 🟢 Complete | Robust `/cgi/search.pl` query parameterization, prepared powder dry-base scaling |
+| | **Open Food Facts API integration** | 🟢 Complete | Robust `/cgi/search.pl` query parameterization, country localization (`uk`, `us`, `ca`, `au`, `de`, `fr`, etc.) |
 | | **Phone Camera Barcode Scanner** | 🟢 Complete | Real-time camera viewfinder, torch toggle, manual barcode fallback |
 | | **Auto-caching external foods to local DB** | 🟢 Complete | Auto-stores logged external items |
 | | Multi-item / Recipe builder | ⚪ Planned | Save frequent meal combinations |
 | **Phases & Coaching** | Formal phase management (bulk/cut/maintain) | 🟢 Complete | Training vs rest day macro targets with ErrorBoundary |
 | | Dynamic TDEE rolling energy balance | 🟢 Complete | True expenditure from EMA delta + intake (`lib/expenditure.ts`) |
+| | Smart Macro Target Calculator | 🟢 Complete | Demographic baseline BMR/TDEE (Mifflin/Katch-McArdle), rate presets, macro percentage validation (4P+4C+9F) |
 | | Weekly adaptive check-in | ⚪ Planned | MacroFactor-style weekly target adjustment |
 | **Social & Privacy** | Partner dashboard | 🟢 Complete | Current phase + 7-day average calories/protein |
 | | Hard privacy boundaries | 🟢 Complete | Strict field isolation at DB rule level |
 | **Settings & UI** | 8 Athlete Accent Themes | 🟢 Complete | Instant CSS variable injection, localStorage & authStore sync |
+| | Country Selection for Food Search | 🟢 Complete | Configurable during signup, guest onboarding, and settings |
 | | Protein goal method (g/kg, g/lb, fixed) | 🟢 Complete | Real-time gram calculation preview, defensive null/empty handling |
 | | Bottom navigation bar with notch padding | 🟢 Complete | Safe-area padding for mobile devices |
 | **Platforms & Deploy** | PWA installable on iOS & Android | 🟢 Complete | Add-to-homescreen, service worker shell |

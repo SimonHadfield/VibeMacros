@@ -5,6 +5,12 @@ import {
   KCAL_PER_KG_FAT,
   DailyCalorieLog,
   TrendWeightLog,
+  calculateBaselineBMR,
+  calculateBaselineTDEE,
+  calculateTargetCaloriesFromRate,
+  calculateMacrosFromPercentages,
+  validateMacroCalories,
+  MACRO_PRESETS,
 } from "../../frontend/src/lib/expenditure";
 
 describe("expenditure.ts — True TDEE Rolling Engine", () => {
@@ -165,6 +171,81 @@ describe("expenditure.ts — True TDEE Rolling Engine", () => {
       const rec = calculateRecommendedTargets(tdee, "recomp");
       expect(rec.deltaCalories).toBe(-125);
       expect(rec.recommendedCalories).toBe(2375);
+    });
+  });
+
+  describe("Demographic Baseline TDEE & Smart Macro Target Estimators", () => {
+    it("calculates baseline BMR and TDEE using Mifflin-St Jeor formula", () => {
+      // Male: 80kg, 178cm, 28yo -> 10*80 + 6.25*178 - 5*28 + 5 = 800 + 1112.5 - 140 + 5 = 1777.5 => 1778
+      const maleBmr = calculateBaselineBMR({
+        gender: "male",
+        heightCm: 178,
+        weightKg: 80,
+        age: 28,
+      });
+      expect(maleBmr).toBe(1778);
+
+      const maleTdee = calculateBaselineTDEE({
+        gender: "male",
+        heightCm: 178,
+        weightKg: 80,
+        age: 28,
+        activityMultiplier: 1.375,
+      });
+      // 1778 * 1.375 = 2444.75 => 2445
+      expect(maleTdee).toBe(2445);
+    });
+
+    it("calculates Katch-McArdle BMR when body fat % is provided", () => {
+      // 80kg with 15% BF -> lean mass = 68kg -> 370 + 21.6 * 68 = 370 + 1468.8 = 1838.8 => 1839
+      const bmr = calculateBaselineBMR({
+        gender: "male",
+        heightCm: 178,
+        weightKg: 80,
+        bodyFatPct: 15,
+      });
+      expect(bmr).toBe(1839);
+    });
+
+    it("calculates target calories from weekly rate of change", () => {
+      const tdee = 2500;
+      // -0.5 kg/wk = -550 kcal/day => 1950 kcal
+      expect(calculateTargetCaloriesFromRate(tdee, -0.5)).toBe(1950);
+      // Maintain = 0 kg/wk => 2500 kcal
+      expect(calculateTargetCaloriesFromRate(tdee, 0)).toBe(2500);
+      // +0.25 kg/wk = +275 kcal/day => 2775 kcal
+      expect(calculateTargetCaloriesFromRate(tdee, 0.25)).toBe(2775);
+    });
+
+    it("derives macros from percentage presets and validates caloric balance (4P + 4C + 9F = Calories)", () => {
+      const targetCalories = 2200;
+      const preset = MACRO_PRESETS.high_protein; // 40% P, 35% C, 25% F
+
+      const macros = calculateMacrosFromPercentages(
+        targetCalories,
+        preset.proteinPct,
+        preset.carbsPct,
+        preset.fatPct
+      );
+
+      // Protein: 2200 * 0.40 / 4 = 220g
+      expect(macros.protein_g).toBe(220);
+      // Carbs: 2200 * 0.35 / 4 = 192.5 => 193g
+      expect(macros.carbs_g).toBe(193);
+      // Fat: 2200 * 0.25 / 9 = 61.1 => 61g
+      expect(macros.fat_g).toBe(61);
+
+      // Caloric validation check: 4*220 + 4*193 + 9*61 = 880 + 772 + 549 = 2201 kcal (+-5 kcal)
+      const validation = validateMacroCalories(targetCalories, macros.protein_g, macros.carbs_g, macros.fat_g);
+      expect(validation.isValid).toBe(true);
+      expect(validation.diff).toBeLessThanOrEqual(5);
+    });
+
+    it("validates macro balance accurately detecting non-matching totals", () => {
+      // 2000 kcal target, but 100g P (400), 100g C (400), 50g F (450) = 1250 kcal (diff = 750)
+      const invalid = validateMacroCalories(2000, 100, 100, 50);
+      expect(invalid.isValid).toBe(false);
+      expect(invalid.diff).toBe(750);
     });
   });
 });

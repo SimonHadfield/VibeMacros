@@ -436,26 +436,55 @@ export async function fetchProductByBarcode(
 
 /**
  * Search Open Food Facts for packaged goods matching search terms.
- * Uses the robust search.pl CGI endpoint with query string parameterization.
+ * Uses the robust search.pl CGI endpoint with query string parameterization and country filtering.
  */
 export async function searchOpenFoodFacts(
   query: string,
   limit: number = 20,
-  fetchImpl: typeof fetch = fetch
+  countryOrFetch?: string | typeof fetch,
+  fetchImpl?: typeof fetch
 ): Promise<ExternalFoodItem[]> {
   const trimmed = query.trim()
   if (!trimmed || trimmed.length < 2) return []
+
+  let countryCode = 'uk'
+  let actualFetch: typeof fetch = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch
+
+  if (typeof countryOrFetch === 'string') {
+    countryCode = countryOrFetch.toLowerCase().trim()
+    if (fetchImpl) actualFetch = fetchImpl
+  } else if (typeof countryOrFetch === 'function') {
+    actualFetch = countryOrFetch
+  }
+
+  // Country code normalization mapping for OFF
+  const countryMapping: Record<string, { country: string; lc: string }> = {
+    uk: { country: 'uk', lc: 'en' },
+    gb: { country: 'uk', lc: 'en' },
+    us: { country: 'us', lc: 'en' },
+    usa: { country: 'us', lc: 'en' },
+    ca: { country: 'ca', lc: 'en' },
+    au: { country: 'au', lc: 'en' },
+    de: { country: 'de', lc: 'de' },
+    fr: { country: 'fr', lc: 'fr' },
+    es: { country: 'es', lc: 'es' },
+    it: { country: 'it', lc: 'it' },
+  }
+
+  const locale = countryMapping[countryCode] || { country: countryCode, lc: 'en' }
 
   for (const baseUrl of OFF_BASE_URLS) {
     try {
       const url = `${baseUrl}/cgi/search.pl?search_terms=${encodeURIComponent(
         trimmed
-      )}&search_simple=1&action=process&json=1&page_size=${limit}`
+      )}&search_simple=1&action=process&json=1&page_size=${limit}&country=${encodeURIComponent(
+        locale.country
+      )}&lc=${encodeURIComponent(locale.lc)}`
 
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), 7000)
 
-      const res = await fetchImpl(url, {
+      const res = await actualFetch(url, {
         headers: {
           'User-Agent': USER_AGENT,
           Accept: 'application/json',
