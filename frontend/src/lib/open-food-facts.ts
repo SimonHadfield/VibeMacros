@@ -435,8 +435,31 @@ export async function fetchProductByBarcode(
 }
 
 /**
+ * Country code normalization and domain/locale mapping for OFF
+ */
+export interface CountryOffConfig {
+  baseUrl: string
+  lc: string
+  tag: string
+}
+
+export const COUNTRY_OFF_MAP: Record<string, CountryOffConfig> = {
+  uk: { baseUrl: 'https://uk.openfoodfacts.org', lc: 'en', tag: 'en:united-kingdom' },
+  gb: { baseUrl: 'https://uk.openfoodfacts.org', lc: 'en', tag: 'en:united-kingdom' },
+  us: { baseUrl: 'https://us.openfoodfacts.org', lc: 'en', tag: 'en:united-states' },
+  usa: { baseUrl: 'https://us.openfoodfacts.org', lc: 'en', tag: 'en:united-states' },
+  ca: { baseUrl: 'https://ca.openfoodfacts.org', lc: 'en', tag: 'en:canada' },
+  au: { baseUrl: 'https://world.openfoodfacts.org', lc: 'en', tag: 'en:australia' },
+  de: { baseUrl: 'https://de.openfoodfacts.org', lc: 'de', tag: 'en:germany' },
+  fr: { baseUrl: 'https://fr.openfoodfacts.org', lc: 'fr', tag: 'en:france' },
+  es: { baseUrl: 'https://es.openfoodfacts.org', lc: 'es', tag: 'en:spain' },
+  it: { baseUrl: 'https://it.openfoodfacts.org', lc: 'it', tag: 'en:italy' },
+}
+
+/**
  * Search Open Food Facts for packaged goods matching search terms.
- * Uses the robust search.pl CGI endpoint with query string parameterization and country filtering.
+ * Uses domain-prefixed endpoints (e.g. uk.openfoodfacts.org, us.openfoodfacts.org)
+ * and sorts by popularity (unique_scans_n) to return local, high-relevance items.
  */
 export async function searchOpenFoodFacts(
   query: string,
@@ -457,29 +480,25 @@ export async function searchOpenFoodFacts(
     actualFetch = countryOrFetch
   }
 
-  // Country code normalization mapping for OFF
-  const countryMapping: Record<string, { country: string; lc: string }> = {
-    uk: { country: 'uk', lc: 'en' },
-    gb: { country: 'uk', lc: 'en' },
-    us: { country: 'us', lc: 'en' },
-    usa: { country: 'us', lc: 'en' },
-    ca: { country: 'ca', lc: 'en' },
-    au: { country: 'au', lc: 'en' },
-    de: { country: 'de', lc: 'de' },
-    fr: { country: 'fr', lc: 'fr' },
-    es: { country: 'es', lc: 'es' },
-    it: { country: 'it', lc: 'it' },
+  const offConfig: CountryOffConfig = COUNTRY_OFF_MAP[countryCode] || {
+    baseUrl: 'https://world.openfoodfacts.org',
+    lc: 'en',
+    tag: '',
   }
 
-  const locale = countryMapping[countryCode] || { country: countryCode, lc: 'en' }
+  // Determine mirror bases: prioritized country domain first, then fallback world mirror
+  const searchBases = [offConfig.baseUrl]
+  if (offConfig.baseUrl !== 'https://world.openfoodfacts.org') {
+    searchBases.push('https://world.openfoodfacts.org')
+  }
 
-  for (const baseUrl of OFF_BASE_URLS) {
+  for (const baseUrl of searchBases) {
     try {
       const url = `${baseUrl}/cgi/search.pl?search_terms=${encodeURIComponent(
         trimmed
-      )}&search_simple=1&action=process&json=1&page_size=${limit}&country=${encodeURIComponent(
-        locale.country
-      )}&lc=${encodeURIComponent(locale.lc)}`
+      )}&search_simple=1&action=process&json=1&page_size=${limit}&lc=${encodeURIComponent(
+        offConfig.lc
+      )}&sort_by=unique_scans_n`
 
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), 7000)
@@ -499,8 +518,15 @@ export async function searchOpenFoodFacts(
       if (data && Array.isArray(data.products)) {
         const results: ExternalFoodItem[] = []
         for (const p of data.products) {
+          // Filter out products where product_name or brands are completely missing
+          const pName = (p.product_name || p.product_name_en || '').trim()
+          const pBrand = (p.brands || '').trim()
+          if (!pName) continue
+
           const item = normalizeOffProduct(p)
-          if (item) results.push(item)
+          if (item) {
+            results.push(item)
+          }
         }
         if (results.length > 0) return results
       }

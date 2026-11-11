@@ -18,6 +18,8 @@ This document tracks identified bugs, their root causes, implementation fixes, a
 | **BUG-008** | Open Food Facts Search Static Results & Malformed Query String | Frontend / Integration | 🟢 Resolved | Switched to `/cgi/search.pl` with explicit CGI params & URL encoding |
 | **BUG-009** | Settings Save Toast Flicker on Remote/Offline Record Update | Frontend / UX | 🟢 Resolved | Clean async update handling with non-critical authStore sync rejection suppression |
 | **BUG-010** | Guest / Offline Mode Session Guard Blocked Logging | Frontend / LocalStore | 🟢 Resolved | Route guest logging directly to `localStore` bypassing PocketBase auth checks |
+| **BUG-011** | Open Food Facts Search Returning Irrelevant International Results | Frontend / Integration | 🟢 Resolved | Domain prefixing (`uk.openfoodfacts.org`, `us.openfoodfacts.org`), `sort_by=unique_scans_n`, empty name filtering |
+| **BUG-012** | Settings (Theme, Country, Protein Multiplier) Reverting on Reload | Frontend / UI State | 🟢 Resolved | Dual local storage precedence (`vibemacros_country`, `vibemacros_theme`), defensive `2.2`/`7` fallbacks |
 
 ---
 
@@ -144,4 +146,28 @@ This document tracks identified bugs, their root causes, implementation fixes, a
   - When in Guest mode, bypass network REST calls and route records directly to `localStore.saveWeightLog`, `localStore.saveMealLog`, and `localStore.saveFoodItem`.
   - Updated `usePhase` and `useWeightTrend` to load guest data synchronously from `localStorage`.
 - **Automated Verification:** Added integration tests in `tests/integration/v2-smoke.test.ts` verifying guest profile initialization and offline persistence of weight logs, meal logs, and food items.
+- **Status:** 🟢 **Resolved**
+
+---
+
+### BUG-011: Open Food Facts Search Returning Irrelevant International Results
+- **Reported Behavior:** Searching packaged foods on `/log/meal` (e.g. typing "milk" or "bread") returned Moroccan or international items (e.g., "Sidi Ali", "Perly test3") regardless of user query or country selection.
+- **Root Cause:** Open Food Facts does not enforce country boundaries purely through the query parameter `country=uk` on `world.openfoodfacts.org`. It requires domain prefixing (e.g. `uk.openfoodfacts.org`, `us.openfoodfacts.org`) and popularity sorting (`sort_by=unique_scans_n`).
+- **Fix:**
+  - Updated `COUNTRY_OFF_MAP` and `searchOpenFoodFacts` in `frontend/src/lib/open-food-facts.ts` to map selected countries to dedicated domains (`https://uk.openfoodfacts.org`, `https://us.openfoodfacts.org`, etc.).
+  - Added query parameters: `sort_by=unique_scans_n` to surface local, popular items rather than raw database dumps.
+  - Added client-side product filtering to reject products where name is empty or missing.
+  - Linked `log/meal/page.tsx` search directly to `getPersistedCountry() || user.country || 'UK'`.
+- **Automated Verification:** Added unit tests in `tests/unit/open-food-facts.test.ts` verifying that UK and US searches route to `uk.openfoodfacts.org` and `us.openfoodfacts.org` with proper popularity sort parameters and filter empty product names.
+- **Status:** 🟢 **Resolved**
+
+---
+
+### BUG-012: Settings (Theme, Country, Protein Multiplier) Reverting on Reload
+- **Reported Behavior:** Navigating away from `/settings` or reloading caused the selected country to revert to UK, theme to revert to Blue, or protein multiplier / EMA span inputs to show 0 or default values.
+- **Root Cause:** Settings changes were not synchronously written to dedicated local storage keys, and `useAuth` was overwriting local selections with empty or delayed PocketBase record attributes during auth hydration. Furthermore, missing value checks allowed `0` or empty strings to be rendered in numeric inputs.
+- **Fix:**
+  - Added `vibemacros_country` and `vibemacros_theme` storage utilities in `frontend/src/lib/theme.ts` (`persistCountry`, `getPersistedCountry`, `persistTheme`, `getPersistedTheme`).
+  - Updated `useAuth.tsx` on mount and session refresh to merge `localStorage` settings as primary precedence over backend defaults.
+  - Updated `app/settings/page.tsx` to immediately write to `localStorage` upon country or theme selection and save, and enforced defensive numeric defaults: protein multiplier defaults to `2.2` and EMA span defaults to `7` if non-positive.
 - **Status:** 🟢 **Resolved**

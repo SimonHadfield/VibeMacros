@@ -7,6 +7,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { usePhase } from '@/hooks/usePhase'
 import { pb, formatMealLogPayload, buildFoodSearchFilter, localStore, GUEST_USER_ID } from '@/lib/pocketbase'
 import type { FoodItem, MealLog } from '@/lib/pocketbase'
+import { getPersistedCountry } from '@/lib/theme'
 import { scaleMacros } from '@/lib/macros'
 import type { MacroTotals } from '@/lib/macros'
 import {
@@ -396,9 +397,9 @@ export default function MealLogPage() {
               .catch(() => [] as FoodItem[])
 
         // 2. Search Open Food Facts if query is at least 2 characters (or zero local results)
-        const countryCode = user.country || 'UK'
+        const countryCode = getPersistedCountry() || user.country || 'UK'
         const offPromise = cleanQuery.length >= 2
-          ? searchOpenFoodFacts(cleanQuery, 10, countryCode).catch(() => [] as ExternalFoodItem[])
+          ? searchOpenFoodFacts(cleanQuery, 20, countryCode).catch(() => [] as ExternalFoodItem[])
           : Promise.resolve([] as ExternalFoodItem[])
 
         const [localRes, offRes] = await Promise.all([localPromise, offPromise])

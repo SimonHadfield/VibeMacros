@@ -449,7 +449,7 @@ describe('Open Food Facts: searchOpenFoodFacts', () => {
     )
   })
 
-  it('properly encodes special characters in search terms and attaches country parameters', async () => {
+  it('targets country-specific domain (uk.openfoodfacts.org) and includes sort_by for UK country', async () => {
     const mockFetch = jest.fn().mockResolvedValue({
       ok: true,
       json: jest.fn().mockResolvedValue({ products: [] }),
@@ -457,16 +457,16 @@ describe('Open Food Facts: searchOpenFoodFacts', () => {
 
     await searchOpenFoodFacts('ben & jerry’s / cookie dough', 20, 'UK', mockFetch as unknown as typeof fetch)
     expect(mockFetch).toHaveBeenCalledWith(
-      expect.stringContaining('search_terms=ben%20%26%20jerry%E2%80%99s%20%2F%20cookie%20dough'),
+      expect.stringContaining('https://uk.openfoodfacts.org/cgi/search.pl?search_terms=ben%20%26%20jerry%E2%80%99s%20%2F%20cookie%20dough'),
       expect.anything()
     )
     expect(mockFetch).toHaveBeenCalledWith(
-      expect.stringContaining('country=uk&lc=en'),
+      expect.stringContaining('lc=en&sort_by=unique_scans_n'),
       expect.anything()
     )
   })
 
-  it('correctly formats US locale parameters for open food facts search', async () => {
+  it('targets us.openfoodfacts.org domain for US country setting', async () => {
     const mockFetch = jest.fn().mockResolvedValue({
       ok: true,
       json: jest.fn().mockResolvedValue({ products: [] }),
@@ -474,9 +474,38 @@ describe('Open Food Facts: searchOpenFoodFacts', () => {
 
     await searchOpenFoodFacts('milk', 20, 'US', mockFetch as unknown as typeof fetch)
     expect(mockFetch).toHaveBeenCalledWith(
-      expect.stringContaining('country=us&lc=en'),
+      expect.stringContaining('https://us.openfoodfacts.org/cgi/search.pl?search_terms=milk'),
       expect.anything()
     )
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('lc=en&sort_by=unique_scans_n'),
+      expect.anything()
+    )
+  })
+
+  it('filters out products with missing names', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockResolvedValue({
+        products: [
+          {
+            product_name: '',
+            brands: 'Unknown',
+            nutriments: { 'energy-kcal_100g': 100, proteins_100g: 10 },
+          },
+          {
+            product_name: 'Cheddar Cheese',
+            brands: 'Cathedral City',
+            nutriments: { 'energy-kcal_100g': 416, proteins_100g: 25.4, fat_100g: 34.9, carbohydrates_100g: 0.1 },
+          },
+        ],
+      }),
+    })
+
+    const res = await searchOpenFoodFacts('cheddar', 10, 'UK', mockFetch as unknown as typeof fetch)
+    expect(res).toHaveLength(1)
+    expect(res[0].name).toBe('Cheddar Cheese')
+    expect(res[0].brand).toBe('Cathedral City')
   })
 })
 

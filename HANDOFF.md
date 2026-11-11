@@ -73,8 +73,18 @@
   - Added macro distribution presets (Balanced `30/40/30`, High Protein `40/35/25`, Low Carb `40/20/40`) with 4P + 4C + 9F caloric validation.
   - Provided direct single-tap target application to `/phase`.
 
+- **Open Food Facts Localization via Country Domains (BUG-011):**
+  - Updated `searchOpenFoodFacts` (`frontend/src/lib/open-food-facts.ts`) to use domain-prefixed endpoints (`https://uk.openfoodfacts.org`, `https://us.openfoodfacts.org`, `https://de.openfoodfacts.org`, etc.) rather than purely relying on `country=uk` query parameters on `world.openfoodfacts.org`.
+  - Added popularity sorting (`sort_by=unique_scans_n`) to surface relevant, localized staples at the top of results.
+  - Added client-side filtering to reject products where name is missing.
+  - Connected `log/meal/page.tsx` search directly to `getPersistedCountry() || user.country || 'UK'`.
+- **Settings Persistence & Defensive Defaults (BUG-012):**
+  - Added dedicated local storage persistence for `vibemacros_country` and `vibemacros_theme` in `frontend/src/lib/theme.ts`.
+  - Updated `useAuth.tsx` on mount, session load, and profile refresh to prioritize `localStorage` values over delayed or empty server record defaults.
+  - In `app/settings/page.tsx`, selecting Country or Theme immediately writes to `localStorage` and PocketBase, and numeric inputs defensively default to `2.2` (protein multiplier) and `7` (EMA span) whenever 0 or empty.
+
 ## 3. Active Branch & Status
-- Current branch: `feat/guest-weightchart-macrocalculator-country`. Clean working tree, all 150 tests passing across 7 suites, 0 TypeScript errors. Next.js static export build and Capacitor Android platform synced cleanly.
+- Current branch: `fix/off-localization-and-settings-defaults`. Clean working tree, all 151 tests passing across 7 suites, 0 TypeScript errors. Next.js static export build and Capacitor Android platform synced cleanly.
 
 ## 4. Developer Workflow Steps (Android Hardware & Local Testing)
 When making changes for Android hardware builds:

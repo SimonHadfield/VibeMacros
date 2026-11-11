@@ -12,6 +12,27 @@ const ACCENT_HEX: Record<AccentTheme, string> = {
 }
 
 export const THEME_STORAGE_KEY = 'vibemacros_theme'
+export const COUNTRY_STORAGE_KEY = 'vibemacros_country'
+
+export function getPersistedCountry(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const val = localStorage.getItem(COUNTRY_STORAGE_KEY)
+    if (val && typeof val === 'string' && val.trim()) return val.trim().toUpperCase()
+  } catch {
+    // Ignore storage access errors
+  }
+  return null
+}
+
+export function persistCountry(country: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem(COUNTRY_STORAGE_KEY, country.trim().toUpperCase())
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 export function getPersistedTheme(): AccentTheme | null {
   if (typeof window === 'undefined') return null

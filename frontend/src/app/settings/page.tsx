@@ -6,7 +6,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
 import { pb, localStore } from '@/lib/pocketbase'
 import type { AccentTheme } from '@/lib/pocketbase'
-import { injectTheme, persistTheme } from '@/lib/theme'
+import { injectTheme, persistTheme, persistCountry, getPersistedTheme, getPersistedCountry } from '@/lib/theme'
 import { calcProteinGoal } from '@/lib/macros'
 import type { ProteinGoalMethod } from '@/lib/macros'
 
@@ -68,12 +68,17 @@ export default function SettingsPage() {
 
   useEffect(() => {
     if (!user) return
+    const storedTheme = getPersistedTheme()
+    const storedCountry = getPersistedCountry()
+
     setDisplayName(user.display_name ?? '')
-    setAccentTheme(user.accent_theme ?? 'electric_blue')
-    setCountry(user.country ?? 'UK')
+    setAccentTheme(storedTheme || user.accent_theme || 'electric_blue')
+    setCountry(storedCountry || user.country || 'UK')
     setProteinMethod(user.protein_goal_method ?? 'g_per_kg')
-    setProteinValue(String(user.protein_goal_value ?? 2.2))
-    setEmaSpan(String(user.ema_span_default ?? 7))
+    const prot = user.protein_goal_value
+    setProteinValue(prot && prot > 0 ? String(prot) : '2.2')
+    const ema = user.ema_span_default
+    setEmaSpan(ema && ema > 0 ? String(ema) : '7')
     setCycleTracking(user.cycle_tracking_enabled ?? false)
   }, [user])
 
@@ -103,14 +108,15 @@ export default function SettingsPage() {
     setIsSaving(true)
     setSavedMsg('')
     try {
-      // 1. Immediately persist theme locally and apply CSS variable
+      // 1. Immediately persist theme and country locally and apply CSS variable
       persistTheme(accentTheme)
+      persistCountry(country)
       injectTheme(accentTheme)
 
       const parsedEma  = parseInt(emaSpan, 10)
       const parsedProt = parseFloat(proteinValue)
-      const finalEma = isNaN(parsedEma) ? (user.ema_span_default || 7) : Math.max(3, Math.min(30, parsedEma))
-      const finalProt = isNaN(parsedProt) ? (user.protein_goal_value || 2.2) : parsedProt
+      const finalEma = isNaN(parsedEma) || parsedEma <= 0 ? 7 : Math.max(3, Math.min(30, parsedEma))
+      const finalProt = isNaN(parsedProt) || parsedProt <= 0 ? 2.2 : parsedProt
 
       const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
       if (isGuest) {
@@ -164,6 +170,11 @@ export default function SettingsPage() {
     injectTheme(theme)
   }
 
+  function handleCountrySelect(selectedCountry: string) {
+    setCountry(selectedCountry)
+    persistCountry(selectedCountry)
+  }
+
   return (
     <main
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
@@ -214,7 +225,7 @@ export default function SettingsPage() {
             </label>
             <select
               value={country}
-              onChange={(e) => setCountry(e.target.value)}
+              onChange={(e) => handleCountrySelect(e.target.value)}
               style={{
                 backgroundColor: 'var(--bg-secondary)',
                 color: 'var(--text-primary)',

@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { useRouter } from 'next/navigation'
 import { pb, localStore } from '@/lib/pocketbase'
-import { injectTheme, getPersistedTheme } from '@/lib/theme'
+import { injectTheme, getPersistedTheme, getPersistedCountry, persistCountry, persistTheme } from '@/lib/theme'
 import type { UserProfile } from '@/lib/pocketbase'
 
 interface AuthState {
@@ -34,6 +34,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Check local storage for directly persisted theme immediately to eliminate hydration flash
     // and give localStorage preference over stale or unpopulated authStore model fields
     const storedTheme = getPersistedTheme()
+    const storedCountry = getPersistedCountry()
     if (storedTheme) {
       injectTheme(storedTheme)
     }
@@ -42,9 +43,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (localStore.isGuestMode()) {
       const guestProf = localStore.getGuestProfile()
       if (guestProf) {
-        setUser(guestProf)
+        const mergedGuest: UserProfile = {
+          ...guestProf,
+          accent_theme: storedTheme || guestProf.accent_theme || 'electric_blue',
+          country: storedCountry || guestProf.country || 'UK',
+        }
+        setUser(mergedGuest)
         setIsGuest(true)
-        injectTheme(storedTheme || guestProf.accent_theme || 'electric_blue')
+        injectTheme(mergedGuest.accent_theme || 'electric_blue')
       }
       setIsLoading(false)
       return
@@ -53,20 +59,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Restore session from PocketBase's persisted authStore (localStorage)
     if (pb.authStore.isValid && pb.authStore.model) {
       const profile = pb.authStore.model as unknown as UserProfile
-      setUser(profile)
+      const mergedUser: UserProfile = {
+        ...profile,
+        accent_theme: storedTheme || profile.accent_theme || 'electric_blue',
+        country: storedCountry || profile.country || 'UK',
+      }
+      setUser(mergedUser)
       setIsGuest(false)
       // Prioritize storedTheme if user previously saved a theme preference locally
-      injectTheme(storedTheme || profile.accent_theme || 'electric_blue')
+      injectTheme(mergedUser.accent_theme || 'electric_blue')
     }
     setIsLoading(false)
 
     const unsubscribe = pb.authStore.onChange((_token, model) => {
       if (model) {
         const profile = model as unknown as UserProfile
-        setUser(profile)
+        const currentStoredTheme = getPersistedTheme()
+        const currentStoredCountry = getPersistedCountry()
+        const merged: UserProfile = {
+          ...profile,
+          accent_theme: currentStoredTheme || profile.accent_theme || 'electric_blue',
+          country: currentStoredCountry || profile.country || 'UK',
+        }
+        setUser(merged)
         setIsGuest(false)
-        if (profile.accent_theme) {
-          injectTheme(profile.accent_theme)
+        if (merged.accent_theme) {
+          injectTheme(merged.accent_theme)
         }
       } else if (!localStore.isGuestMode()) {
         setUser(null)
@@ -84,18 +102,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsGuest(false)
     const authData = await pb.collection('users').authWithPassword(email, password)
     const profile = authData.record as unknown as UserProfile
-    setUser(profile)
-    injectTheme(profile.accent_theme)
+    const storedTheme = getPersistedTheme()
+    const storedCountry = getPersistedCountry()
+    const mergedUser: UserProfile = {
+      ...profile,
+      accent_theme: storedTheme || profile.accent_theme || 'electric_blue',
+      country: storedCountry || profile.country || 'UK',
+    }
+    setUser(mergedUser)
+    injectTheme(mergedUser.accent_theme)
     router.push('/dashboard')
   }
 
   const loginAsGuest = (): void => {
     localStore.setGuestMode(true)
     const guestProf = localStore.getGuestProfile()
-    setUser(guestProf)
+    const storedTheme = getPersistedTheme()
+    const storedCountry = getPersistedCountry()
+    const mergedGuest: UserProfile = {
+      ...(guestProf || localStore.saveGuestProfile({})),
+      accent_theme: storedTheme || guestProf?.accent_theme || 'electric_blue',
+      country: storedCountry || guestProf?.country || 'UK',
+    }
+    setUser(mergedGuest)
     setIsGuest(true)
-    if (guestProf?.accent_theme) {
-      injectTheme(guestProf.accent_theme)
+    if (mergedGuest.accent_theme) {
+      injectTheme(mergedGuest.accent_theme)
     }
     router.push('/dashboard')
   }
@@ -109,9 +141,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const refreshUser = async (): Promise<void> => {
+    const storedTheme = getPersistedTheme()
+    const storedCountry = getPersistedCountry()
+
     if (localStore.isGuestMode()) {
       const g = localStore.getGuestProfile()
-      setUser(g)
+      if (g) {
+        const merged: UserProfile = {
+          ...g,
+          accent_theme: storedTheme || g.accent_theme || 'electric_blue',
+          country: storedCountry || g.country || 'UK',
+        }
+        setUser(merged)
+      }
       return
     }
     if (!pb.authStore.model?.id) return
@@ -119,8 +161,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       pb.authStore.model.id
     ) as unknown as UserProfile
     pb.authStore.save(pb.authStore.token, updated)
-    setUser(updated)
-    injectTheme(updated.accent_theme)
+    const merged: UserProfile = {
+      ...updated,
+      accent_theme: storedTheme || updated.accent_theme || 'electric_blue',
+      country: storedCountry || updated.country || 'UK',
+    }
+    setUser(merged)
+    injectTheme(merged.accent_theme)
   }
 
   return (
