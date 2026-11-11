@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { usePhase } from '@/hooks/usePhase'
-import { pb } from '@/lib/pocketbase'
+import { pb, formatMealLogPayload, buildFoodSearchFilter } from '@/lib/pocketbase'
 import type { FoodItem, MealLog } from '@/lib/pocketbase'
 import { scaleMacros } from '@/lib/macros'
 import type { MacroTotals } from '@/lib/macros'
@@ -303,9 +303,10 @@ export default function MealLogPage() {
     let cancelled = false
     const loadRecent = async () => {
       try {
+        const userId = pb.authStore.model?.id ?? user.id
         const result = await pb.collection('meal_logs').getList(1, 60, {
-          filter: `user = "${user.id}" && food_item != ""`,
-          sort: '-created',
+          filter: pb.filter('user = {:userId} && food_item != ""', { userId }),
+          sort: 'meal_slot,-id',
           expand: 'food_item',
         })
         const seen = new Set<string>()
@@ -350,12 +351,12 @@ export default function MealLogPage() {
       try {
         // 1. Search local PocketBase library
         const localPromise = pb.collection('food_items').getList(1, 20, {
-          filter: `name ~ "${cleanQuery}"`,
+          filter: buildFoodSearchFilter(cleanQuery),
           sort: '+name',
         }).then((res) => res.items as FoodItem[]).catch(() => [] as FoodItem[])
 
-        // 2. Search Open Food Facts if query is at least 3 characters
-        const offPromise = cleanQuery.length >= 3
+        // 2. Search Open Food Facts if query is at least 2 characters (or zero local results)
+        const offPromise = cleanQuery.length >= 2
           ? searchOpenFoodFacts(cleanQuery, 10).catch(() => [] as ExternalFoodItem[])
           : Promise.resolve([] as ExternalFoodItem[])
 
@@ -401,7 +402,11 @@ export default function MealLogPage() {
   // ── Log a food item (Local or Open Food Facts with Auto-Caching) ──
   const handleLogFood = useCallback(
     async (food: UnifiedFoodItem, grams: number, slot: MealLog['meal_slot']) => {
-      if (!user) return
+      const currentUserId = pb.authStore.model?.id || user?.id
+      if (!currentUserId || !pb.authStore.isValid) {
+        setLogError('Session expired. Please log in again.')
+        return
+      }
       setIsLogging(true)
       setLogError(null)
 
@@ -414,7 +419,7 @@ export default function MealLogPage() {
           if (food.barcode) {
             try {
               const existing = await pb.collection('food_items').getList(1, 1, {
-                filter: `barcode = "${food.barcode}"`,
+                filter: pb.filter('barcode = {:barcode}', { barcode: food.barcode }),
               })
               if (existing.items.length > 0) {
                 foodItemId = existing.items[0].id
@@ -427,7 +432,7 @@ export default function MealLogPage() {
           // If still no ID, create in PocketBase
           if (!foodItemId) {
             const created = await pb.collection('food_items').create({
-              created_by: user.id,
+              created_by: currentUserId,
               name: food.name.trim(),
               brand: food.brand?.trim() || undefined,
               calories_per_100g: food.calories_per_100g,
@@ -446,9 +451,9 @@ export default function MealLogPage() {
 
         const macros = scaleMacros(foodToScaleInput(food), grams)
 
-        await pb.collection('meal_logs').create({
-          user: user.id,
-          ...(activePhase ? { phase: activePhase.id } : {}),
+        const payload = formatMealLogPayload({
+          user: currentUserId,
+          phase: activePhase?.id,
           food_item: foodItemId,
           date: `${todayDateString()} 00:00:00`,
           meal_slot: slot,
@@ -459,6 +464,8 @@ export default function MealLogPage() {
           fat_g: macros.fat_g,
           is_training_day: isTrainingDay,
         })
+
+        await pb.collection('meal_logs').create(payload)
 
         router.push('/dashboard')
       } catch (err) {
@@ -479,7 +486,7 @@ export default function MealLogPage() {
       // 1. Check local PocketBase food items first (with fallback if offline/unauthenticated)
       try {
         const localMatch = await pb.collection('food_items').getList(1, 1, {
-          filter: `barcode = "${barcode}"`,
+          filter: pb.filter('barcode = {:barcode}', { barcode }),
         })
 
         if (localMatch.items.length > 0) {
@@ -519,7 +526,11 @@ export default function MealLogPage() {
 
   // ── Quick Add submit ──
   const handleQuickAdd = async () => {
-    if (!user) return
+    const currentUserId = pb.authStore.model?.id || user?.id
+    if (!currentUserId || !pb.authStore.isValid) {
+      setQaError('Session expired. Please log in again.')
+      return
+    }
     if (!qaName.trim()) { setQaError('Name is required'); return }
     if (!qaCalories || !qaProtein) { setQaError('Calories and protein are required'); return }
 
@@ -540,7 +551,7 @@ export default function MealLogPage() {
     try {
       const factor = 100 / grams
       const foodItem = await pb.collection('food_items').create({
-        created_by: user.id,
+        created_by: currentUserId,
         name: qaName.trim(),
         calories_per_100g: Math.round(calories * factor * 10) / 10,
         protein_per_100g:  Math.round(protein  * factor * 10) / 10,
@@ -551,9 +562,9 @@ export default function MealLogPage() {
         barcode: qaBarcode,
       })
 
-      await pb.collection('meal_logs').create({
-        user: user.id,
-        ...(activePhase ? { phase: activePhase.id } : {}),
+      const payload = formatMealLogPayload({
+        user: currentUserId,
+        phase: activePhase?.id,
         food_item: foodItem.id,
         quick_add_name: qaName.trim(),
         date: `${todayDateString()} 00:00:00`,
@@ -565,6 +576,8 @@ export default function MealLogPage() {
         fat_g: fat,
         is_training_day: isTrainingDay,
       })
+
+      await pb.collection('meal_logs').create(payload)
 
       router.push('/dashboard')
     } catch (err) {
@@ -631,6 +644,37 @@ export default function MealLogPage() {
         ))}
       </div>
 
+      {/* Global Search Input (shared across search & recent modes for instant search on typing) */}
+      {(mode === 'search' || mode === 'recent') && (
+        <div className="relative mb-3">
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              const val = e.target.value
+              setQuery(val)
+              setSelectedFood(null)
+              if (mode !== 'search') setMode('search')
+            }}
+            placeholder="Search foods (e.g. oats, chicken, yogurt)…"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-primary)',
+            }}
+            className="w-full rounded-xl pl-4 pr-12 py-3 text-sm outline-none"
+          />
+          <button
+            onClick={() => setShowScanner(true)}
+            title="Scan Barcode"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 text-neutral-400 hover:text-white"
+          >
+            📷
+          </button>
+        </div>
+      )}
+
       {/* Notification banner (e.g. from scanner) */}
       {scannerNotification && (
         <div
@@ -664,28 +708,6 @@ export default function MealLogPage() {
       {/* ── SEARCH MODE ── */}
       {mode === 'search' && (
         <div>
-          <div className="relative mb-3">
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={query}
-              onChange={(e) => { setQuery(e.target.value); setSelectedFood(null) }}
-              placeholder="Search foods (e.g. oats, chicken, yogurt)…"
-              style={{
-                backgroundColor: 'var(--bg-card)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-primary)',
-              }}
-              className="w-full rounded-xl pl-4 pr-12 py-3 text-sm outline-none"
-            />
-            <button
-              onClick={() => setShowScanner(true)}
-              title="Scan Barcode"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 text-neutral-400 hover:text-white"
-            >
-              📷
-            </button>
-          </div>
 
           {isSearching && (
             <p style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse mb-3">

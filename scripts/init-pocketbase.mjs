@@ -34,22 +34,30 @@ async function init() {
   ]
 
   const fieldsToAdd = newFields.filter(f => !existingFieldNames.has(f.name))
-  if (fieldsToAdd.length > 0) {
-    // In PB 0.41/0.23, fields can be added directly
+  const usersListRule = 'id = @request.auth.id || show_in_partner_dashboard = true'
+  if (fieldsToAdd.length > 0 || usersCol.listRule !== usersListRule) {
     const currentFields = usersCol.fields || usersCol.schema || []
     await pb.collections.update('users', {
-      fields: [...currentFields, ...fieldsToAdd]
+      fields: fieldsToAdd.length > 0 ? [...currentFields, ...fieldsToAdd] : currentFields,
+      listRule: usersListRule,
     })
-    console.log(`Added ${fieldsToAdd.length} fields to users collection.`)
+    console.log(`Updated users collection (fields added: ${fieldsToAdd.length}, listRule updated).`)
   } else {
-    console.log('Users collection already has all fields.')
+    console.log('Users collection already up to date.')
   }
 
-  // Helper to ensure collection exists
+  // Helper to ensure collection exists and rules are up to date
   async function ensureCollection(name, schemaDef) {
     try {
       const existing = await pb.collections.getOne(name)
-      console.log(`Collection ${name} exists.`)
+      console.log(`Collection ${name} exists. Checking/updating rules...`)
+      await pb.collections.update(name, {
+        listRule: schemaDef.listRule,
+        viewRule: schemaDef.viewRule,
+        createRule: schemaDef.createRule,
+        updateRule: schemaDef.updateRule,
+        deleteRule: schemaDef.deleteRule,
+      })
       return existing
     } catch {
       console.log(`Creating collection ${name}...`)
@@ -61,10 +69,12 @@ async function init() {
     }
   }
 
+  const partnerRule = '@request.auth.id = user || (@request.auth.id != "" && user.show_in_partner_dashboard = true)'
+
   // 1. phases
   const phasesCol = await ensureCollection('phases', {
-    listRule: '@request.auth.id = user',
-    viewRule: '@request.auth.id = user',
+    listRule: partnerRule,
+    viewRule: partnerRule,
     createRule: '@request.auth.id != ""',
     updateRule: '@request.auth.id = user',
     deleteRule: '@request.auth.id = user',
@@ -116,8 +126,8 @@ async function init() {
 
   // 3. meal_logs
   await ensureCollection('meal_logs', {
-    listRule: '@request.auth.id = user',
-    viewRule: '@request.auth.id = user',
+    listRule: partnerRule,
+    viewRule: partnerRule,
     createRule: '@request.auth.id != ""',
     updateRule: '@request.auth.id = user',
     deleteRule: '@request.auth.id = user',

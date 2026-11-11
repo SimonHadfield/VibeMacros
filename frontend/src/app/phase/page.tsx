@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
-import { pb } from '@/lib/pocketbase'
+import { pb, formatWeightLogPayload, formatPhasePayload } from '@/lib/pocketbase'
 import type { Phase, WeightLog } from '@/lib/pocketbase'
 import { calcProteinGoal } from '@/lib/macros'
 import { calculateEMASeries as calcEMA } from '@/lib/ema'
@@ -95,11 +95,15 @@ export default function PhasePage() {
   const [error, setError] = useState<string | null>(null)
 
   const loadPhase = useCallback(async () => {
-    if (!user) return
+    const userId = pb.authStore.model?.id || user?.id
+    if (!userId || !pb.authStore.isValid) {
+      setView('no-phase')
+      return
+    }
     setView('loading')
     try {
       const result = await pb.collection('phases').getList(1, 1, {
-        filter: `user = "${user.id}" && status = "active"`,
+        filter: pb.filter('user = {:userId} && status = {:status}', { userId, status: 'active' }),
         sort: '-start_date',
       })
       if (result.items.length > 0) {
@@ -129,7 +133,11 @@ export default function PhasePage() {
 
   // ── New Phase submit ──
   const handleCreatePhase = async () => {
-    if (!user) return
+    const userId = pb.authStore.model?.id || user?.id
+    if (!userId || !pb.authStore.isValid) {
+      setError('Session expired. Please log in again.')
+      return
+    }
     const f = phaseForm
     if (!f.name.trim()) { setError('Phase name is required'); return }
     if (!f.train_calories || !f.train_protein_g) {
@@ -145,25 +153,30 @@ export default function PhasePage() {
     try {
       const restCal = f.separate_rest_targets ? parseNum(f.rest_calories) : parseNum(f.train_calories)
       const restProt = f.separate_rest_targets ? parseNum(f.rest_protein_g) : parseNum(f.train_protein_g)
-      const payload: Record<string, unknown> = {
-        user: user.id,
-        name: f.name.trim(),
+      const tc = parseOpt(f.train_carbs_g)
+      const tf = parseOpt(f.train_fat_g)
+      const rc = f.separate_rest_targets ? parseOpt(f.rest_carbs_g) : tc
+      const rf = f.separate_rest_targets ? parseOpt(f.rest_fat_g) : tf
+
+      const payload = formatPhasePayload({
+        user: userId,
+        name: f.name,
         phase_type: f.phase_type,
         status: 'active',
         start_date: `${f.start_date} 00:00:00`,
-        train_calories:  parseNum(f.train_calories),
+        train_calories: parseNum(f.train_calories),
         train_protein_g: parseNum(f.train_protein_g),
-        rest_calories:   restCal,
-        rest_protein_g:  restProt,
-      }
-      const tc = parseOpt(f.train_carbs_g); if (tc !== undefined) payload.train_carbs_g = tc
-      const tf = parseOpt(f.train_fat_g);   if (tf !== undefined) payload.train_fat_g   = tf
-      const rc = f.separate_rest_targets ? parseOpt(f.rest_carbs_g) : tc; if (rc !== undefined) payload.rest_carbs_g  = rc
-      const rf = f.separate_rest_targets ? parseOpt(f.rest_fat_g) : tf;   if (rf !== undefined) payload.rest_fat_g    = rf
-      const sw = parseOpt(f.start_weight_kg); if (sw !== undefined) payload.start_weight_kg = sw
-      const sb = parseOpt(f.start_bf_pct);    if (sb !== undefined) payload.start_bf_pct    = sb
-      const sa = parseOpt(f.start_waist_cm);  if (sa !== undefined) payload.start_waist_cm  = sa
-      const sm = parseOpt(f.start_muscle_kg); if (sm !== undefined) payload.start_muscle_kg = sm
+        train_carbs_g: tc,
+        train_fat_g: tf,
+        rest_calories: restCal,
+        rest_protein_g: restProt,
+        rest_carbs_g: rc,
+        rest_fat_g: rf,
+        start_weight_kg: parseOpt(f.start_weight_kg),
+        start_bf_pct: parseOpt(f.start_bf_pct),
+        start_waist_cm: parseOpt(f.start_waist_cm),
+        start_muscle_kg: parseOpt(f.start_muscle_kg),
+      })
 
       await pb.collection('phases').create(payload)
       router.push('/dashboard')
@@ -176,7 +189,11 @@ export default function PhasePage() {
 
   // ── Complete Phase submit ──
   const handleCompletePhase = async () => {
-    if (!user || !activePhase) return
+    const userId = pb.authStore.model?.id || user?.id
+    if (!userId || !pb.authStore.isValid || !activePhase) {
+      setError('Session expired. Please log in again.')
+      return
+    }
     setIsSubmitting(true)
     setError(null)
     try {
@@ -190,7 +207,7 @@ export default function PhasePage() {
       const endWeight = parseOpt(completeForm.end_weight_kg)
       if (endWeight !== undefined) {
         const logsResult = await pb.collection('weight_logs').getList(1, 30, {
-          filter: `user = "${user.id}"`,
+          filter: pb.filter('user = {:userId}', { userId }),
           sort: '-date',
         })
         const historical = (logsResult.items as WeightLog[])
@@ -202,23 +219,27 @@ export default function PhasePage() {
           is_cycle_day1: l.is_cycle_day1,
         }))
         entries.push({ date: `${today} 00:00:00`, weight_kg: endWeight })
-        const series = calcEMA(entries, user.ema_span_default ?? 7, user.cycle_tracking_enabled ?? false)
+        const series = calcEMA(entries, user?.ema_span_default ?? 7, user?.cycle_tracking_enabled ?? false)
         const trend = series[series.length - 1]
 
-        const weightPayload: Record<string, unknown> = {
-          user: user.id,
+        const weightPayload = formatWeightLogPayload({
+          user: userId,
           date: `${today} 00:00:00`,
           weight_kg: endWeight,
           trend_weight_kg: trend.trend_weight_kg,
           ema_span_used: trend.ema_span_used,
-        }
-        const bf = parseOpt(completeForm.end_bf_pct);    if (bf !== undefined) weightPayload.bf_pct    = bf
-        const wc = parseOpt(completeForm.end_waist_cm);  if (wc !== undefined) weightPayload.waist_cm  = wc
-        const mk = parseOpt(completeForm.end_muscle_kg); if (mk !== undefined) weightPayload.muscle_kg = mk
+          bf_pct: parseOpt(completeForm.end_bf_pct),
+          waist_cm: parseOpt(completeForm.end_waist_cm),
+          muscle_kg: parseOpt(completeForm.end_muscle_kg),
+        })
 
         try {
           const existing = await pb.collection('weight_logs').getFirstListItem(
-            `user = "${user.id}" && date >= "${today} 00:00:00" && date <= "${today} 23:59:59"`
+            pb.filter('user = {:userId} && date >= {:startDate} && date <= {:endDate}', {
+              userId,
+              startDate: `${today} 00:00:00`,
+              endDate: `${today} 23:59:59`,
+            })
           )
           await pb.collection('weight_logs').update(existing.id, weightPayload)
         } catch {
@@ -236,14 +257,15 @@ export default function PhasePage() {
 
   // ── View History ──
   const loadHistory = async () => {
-    if (!user || historyPhases.length > 0) {
+    const userId = pb.authStore.model?.id || user?.id
+    if (!userId || !pb.authStore.isValid || historyPhases.length > 0) {
       setView('history')
       return
     }
     setHistoryLoading(true)
     try {
       const result = await pb.collection('phases').getList(1, 50, {
-        filter: `user = "${user.id}" && (status = "completed" || status = "archived")`,
+        filter: pb.filter('user = {:userId} && (status = "completed" || status = "archived")', { userId }),
         sort: '-start_date',
       })
       setHistoryPhases(result.items as Phase[])

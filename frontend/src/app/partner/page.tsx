@@ -53,7 +53,11 @@ export default function PartnerPage() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!user) return
+    const currentUserId = pb.authStore.model?.id || user?.id
+    if (!currentUserId || !pb.authStore.isValid) {
+      setIsLoading(false)
+      return
+    }
 
     let cancelled = false
 
@@ -64,7 +68,7 @@ export default function PartnerPage() {
 
         // Find partner: authenticated user with partner sharing enabled, not the current user
         const usersResult = await pb.collection('users').getList(1, 5, {
-          filter: `show_in_partner_dashboard = true && id != "${user.id}"`,
+          filter: pb.filter('show_in_partner_dashboard = true && id != {:currentUserId}', { currentUserId }),
         })
 
         if (usersResult.items.length === 0) {
@@ -76,15 +80,16 @@ export default function PartnerPage() {
 
         // Fetch partner's active phase (allowed by migration 006)
         const phaseResult = await pb.collection('phases').getList(1, 1, {
-          filter: `user = "${partner.id}" && status = "active"`,
-          sort: '-created',
+          filter: pb.filter('user = {:partnerId} && status = "active"', { partnerId: partner.id }),
+          sort: '-start_date',
         })
         const activePhase = (phaseResult.items[0] as Phase) ?? null
 
         // Fetch partner's meal_logs for the last 7 days (allowed by migration 006)
         // We only aggregate totals — individual records are never rendered in the UI
+        const sevenDays = sevenDaysAgo()
         const logsResult = await pb.collection('meal_logs').getList(1, 500, {
-          filter: `user = "${partner.id}" && date >= "${sevenDaysAgo()}"`,
+          filter: pb.filter('user = {:partnerId} && date >= {:sevenDays}', { partnerId: partner.id, sevenDays }),
           sort: '+date',
         })
         const logs = logsResult.items as MealLog[]

@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { useRouter } from 'next/navigation'
 import { pb } from '@/lib/pocketbase'
-import { injectTheme } from '@/lib/theme'
+import { injectTheme, getPersistedTheme } from '@/lib/theme'
 import type { UserProfile } from '@/lib/pocketbase'
 
 interface AuthState {
@@ -28,11 +28,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter()
 
   useEffect(() => {
+    // Check local storage for directly persisted theme immediately to eliminate hydration flash
+    // and give localStorage preference over stale or unpopulated authStore model fields
+    const storedTheme = getPersistedTheme()
+    if (storedTheme) {
+      injectTheme(storedTheme)
+    }
+
     // Restore session from PocketBase's persisted authStore (localStorage)
     if (pb.authStore.isValid && pb.authStore.model) {
       const profile = pb.authStore.model as unknown as UserProfile
       setUser(profile)
-      injectTheme(profile.accent_theme)
+      // Prioritize storedTheme if user previously saved a theme preference locally
+      injectTheme(storedTheme || profile.accent_theme || 'electric_blue')
     }
     setIsLoading(false)
 
@@ -40,7 +48,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (model) {
         const profile = model as unknown as UserProfile
         setUser(profile)
-        injectTheme(profile.accent_theme)
+        if (profile.accent_theme) {
+          injectTheme(profile.accent_theme)
+        }
       } else {
         setUser(null)
       }

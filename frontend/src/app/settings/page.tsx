@@ -6,7 +6,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
 import { pb } from '@/lib/pocketbase'
 import type { AccentTheme } from '@/lib/pocketbase'
-import { injectTheme } from '@/lib/theme'
+import { injectTheme, persistTheme } from '@/lib/theme'
 import { calcProteinGoal } from '@/lib/macros'
 import type { ProteinGoalMethod } from '@/lib/macros'
 
@@ -100,12 +100,16 @@ export default function SettingsPage() {
     if (!user) return
     setIsSaving(true)
     try {
+      // 1. Immediately persist theme locally and apply CSS variable
+      persistTheme(accentTheme)
+      injectTheme(accentTheme)
+
       const parsedEma  = parseInt(emaSpan, 10)
       const parsedProt = parseFloat(proteinValue)
       const finalEma = isNaN(parsedEma) ? (user.ema_span_default || 7) : Math.max(3, Math.min(30, parsedEma))
       const finalProt = isNaN(parsedProt) ? (user.protein_goal_value || 2.2) : parsedProt
 
-      await pb.collection('users').update(user.id, {
+      const updatedUser = await pb.collection('users').update(user.id, {
         display_name:           displayName.trim() || user.display_name,
         accent_theme:           accentTheme,
         sex:                    user.sex || 'male',
@@ -114,9 +118,11 @@ export default function SettingsPage() {
         ema_span_default:       finalEma,
         cycle_tracking_enabled: cycleTracking,
       })
+
+      // 2. Sync PocketBase authStore with updated user record
+      pb.authStore.save(pb.authStore.token, updatedUser)
       setEmaSpan(String(finalEma))
       setProteinValue(String(finalProt))
-      await refreshUser()
       setSavedMsg('Saved')
       setTimeout(() => setSavedMsg(''), 2000)
     } catch (err) {
@@ -129,6 +135,7 @@ export default function SettingsPage() {
 
   function handleThemeSelect(theme: AccentTheme) {
     setAccentTheme(theme)
+    persistTheme(theme)
     injectTheme(theme)
   }
 

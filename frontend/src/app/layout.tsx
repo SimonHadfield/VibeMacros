@@ -29,6 +29,41 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              (function() {
+                try {
+                  var themes = {
+                    electric_blue: '#3B82F6',
+                    soft_violet:   '#A78BFA',
+                    coral:         '#F97316',
+                    infrared:      '#EF4444',
+                    matrix:        '#22C55E',
+                    coral_burn:    '#FB923C',
+                    arctic:        '#67E8F9',
+                    gunmetal:      '#9CA3AF'
+                  };
+                  var saved = localStorage.getItem('vibemacros_theme');
+                  if (!saved) {
+                    var rawPb = localStorage.getItem('pocketbase_auth');
+                    if (rawPb) {
+                      var parsed = JSON.parse(rawPb);
+                      if (parsed && parsed.model && parsed.model.accent_theme) {
+                        saved = parsed.model.accent_theme;
+                      }
+                    }
+                  }
+                  if (saved && themes[saved]) {
+                    document.documentElement.style.setProperty('--accent', themes[saved]);
+                  }
+                } catch (e) {}
+              })();
+            `,
+          }}
+        />
+      </head>
       <body
         style={{
           backgroundColor: 'var(--bg-primary)',

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
-import { pb } from '@/lib/pocketbase'
+import { pb, formatWeightLogPayload } from '@/lib/pocketbase'
 import type { WeightLog } from '@/lib/pocketbase'
 import { calculateEMASeries, predictNextEMA } from '@/lib/ema'
 import type { WeightEntry } from '@/lib/ema'
@@ -52,7 +52,11 @@ export default function WeightLogPage() {
       : null
 
   const handleSubmit = async () => {
-    if (!user) return
+    const userId = pb.authStore.model?.id || user?.id
+    if (!userId || !pb.authStore.isValid) {
+      setError('Session expired. Please log in again.')
+      return
+    }
     if (!weightValid) {
       setError('Please enter a valid weight in kg')
       return
@@ -66,7 +70,7 @@ export default function WeightLogPage() {
 
       // Fetch recent logs to compute EMA (exclude today if present)
       const result = await pb.collection('weight_logs').getList(1, 30, {
-        filter: `user = "${user.id}"`,
+        filter: pb.filter('user = {:userId}', { userId }),
         sort: '-date',
       })
       const historical = (result.items as WeightLog[])
@@ -92,31 +96,35 @@ export default function WeightLogPage() {
         trendWeight = Math.round(parsedWeight * 100) / 100
         emaSpanUsed = span
       } else {
-        const series = calculateEMASeries(entries, span, user.cycle_tracking_enabled ?? false)
+        const series = calculateEMASeries(entries, span, user?.cycle_tracking_enabled ?? false)
         const todayResult = series[series.length - 1]
         trendWeight = todayResult.trend_weight_kg
         emaSpanUsed = todayResult.ema_span_used
       }
 
-      const payload: Record<string, unknown> = {
-        user: user.id,
+      const payload = formatWeightLogPayload({
+        user: userId,
         date: `${today} 00:00:00`,
         weight_kg: parsedWeight,
         trend_weight_kg: trendWeight,
         ema_span_used: emaSpanUsed,
         is_cycle_day1: isCycleDay1,
-      }
-      if (notes.trim()) payload.notes = notes.trim()
-      if (bfPct.trim()) payload.bf_pct = parseFloat(bfPct)
-      if (waistCm.trim()) payload.waist_cm = parseFloat(waistCm)
-      if (muscleMassKg.trim()) payload.muscle_kg = parseFloat(muscleMassKg)
+        notes: notes.trim() || undefined,
+        bf_pct: bfPct.trim() ? parseFloat(bfPct) : undefined,
+        waist_cm: waistCm.trim() ? parseFloat(waistCm) : undefined,
+        muscle_kg: muscleMassKg.trim() ? parseFloat(muscleMassKg) : undefined,
+      })
 
       // Upsert: update if today's record exists, else create
       try {
         const existing = await pb
           .collection('weight_logs')
           .getFirstListItem(
-            `user = "${user.id}" && date >= "${today} 00:00:00" && date <= "${today} 23:59:59"`
+            pb.filter('user = {:userId} && date >= {:startDate} && date <= {:endDate}', {
+              userId,
+              startDate: `${today} 00:00:00`,
+              endDate: `${today} 23:59:59`,
+            })
           )
         await pb.collection('weight_logs').update(existing.id, payload)
       } catch {

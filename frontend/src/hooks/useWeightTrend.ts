@@ -22,8 +22,12 @@ export function useWeightTrend(): UseWeightTrendResult {
   const [isLoading, setIsLoading] = useState(true)
 
   useEffect(() => {
-    if (!user) {
+    const userId = pb.authStore.model?.id || user?.id
+    if (!userId || !pb.authStore.isValid) {
       setIsLoading(false)
+      setWeightLogs([])
+      setEmaSeries([])
+      setLatestTrend(null)
       return
     }
 
@@ -32,7 +36,7 @@ export function useWeightTrend(): UseWeightTrendResult {
     const fetchLogs = async () => {
       try {
         const result = await pb.collection('weight_logs').getList(1, 30, {
-          filter: `user = "${user.id}"`,
+          filter: pb.filter('user = {:userId}', { userId }),
           sort: '+date',
         })
 
@@ -47,8 +51,8 @@ export function useWeightTrend(): UseWeightTrendResult {
           is_cycle_day1: log.is_cycle_day1,
         }))
 
-        const cycleAware = user.cycle_tracking_enabled ?? false
-        const span = user.ema_span_default ?? 7
+        const cycleAware = user?.cycle_tracking_enabled ?? false
+        const span = user?.ema_span_default ?? 7
         const series = calculateEMASeries(entries, span, cycleAware)
         setEmaSeries(series)
         setLatestTrend(series.length > 0 ? series[series.length - 1] : null)

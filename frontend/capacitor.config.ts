@@ -3,7 +3,11 @@ import type { CapacitorConfig } from '@capacitor/cli';
 const config: CapacitorConfig = {
   appId: 'com.vibemacros.app',
   appName: 'VibeMacros',
-  webDir: 'out'
+  webDir: 'out',
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  }
 };
 
 export default config;

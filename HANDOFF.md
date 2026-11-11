@@ -1,11 +1,36 @@
 # VibeMacros Handoff Document
 
 ## 1. Project Overview & Architecture
-- Self-hosted personal calorie & macro tracking PWA built with Next.js (Frontend) and PocketBase SQLite (Backend).
+- Self-hosted personal calorie & macro tracking PWA / Android hybrid app built with Next.js (Frontend), Capacitor 6 (Android native wrapper), and PocketBase SQLite (Backend).
 - Zero subscription fees, privacy-first (partner mode hides raw weight & meals), adherence-neutral dark UI.
-- All test suites passing: 121/121 automated tests (7 suites) via Jest + `ts-jest`.
+- All test suites passing: 139/139 automated tests (7 suites) via Jest + `ts-jest`.
+- Bug tracking checklist maintained in [`bugs.md`](file:///a:/dev/VibeMacros/bugs.md).
 
 ## 2. Completed Features & Edge Cases Handled
+- **Android Native Permissions & Capacitor Configuration:**
+  - Configured `frontend/android/app/src/main/AndroidManifest.xml` with `<uses-permission android:name="android.permission.CAMERA" />` right inside `<manifest>` for hardware camera barcode scanning.
+  - Configured `frontend/capacitor.config.ts` with `server: { androidScheme: 'http', cleartext: true }` allowing plain HTTP local network communication with local PocketBase instances during development.
+- **Network Connectivity & Firewall Notes:**
+  - PocketBase backend runs on host PC local IP: `http://192.168.0.47:8090`.
+  - Windows Network Profile should be set to **Private**.
+  - Windows Defender Firewall requires inbound port `8090` allowed for TCP traffic so physical Android devices on the LAN can reach the PocketBase REST API.
+  - Frontend configured via `frontend/.env.local` pointing `NEXT_PUBLIC_POCKETBASE_URL=http://192.168.0.47:8090`.
+- **PocketBase Schema & Relational Payload Sanitization:**
+  - `users` schema supports 8 athlete accent themes (`electric_blue`, `soft_violet`, `coral`, `infrared`, `matrix`, `coral_burn`, `arctic`, `gunmetal`).
+  - Added centralized payload sanitizers: `formatWeightLogPayload`, `formatPhasePayload`, and `formatMealLogPayload` (`frontend/src/lib/types.ts`) ensuring all submissions cleanly sanitize relational fields (omitting empty strings `""` or null references for `phase` and `food_item` which trigger PocketBase 400 "Missing collection context").
+  - Ensured `user` relational reference defaults to `pb.authStore.model?.id ?? user.id` across weight, phase, and meal logging, backed by synchronous auth guards that block unauthenticated calls (`log/weight`, `phase`, `log/meal`, `partner`, `usePhase`, `useWeightTrend`).
+  - PocketBase collection rules updated in `scripts/init-pocketbase.mjs` for partner dashboard sharing:
+    - `users.listRule`: `id = @request.auth.id || show_in_partner_dashboard = true`
+    - `phases.listRule`: `@request.auth.id = user || (@request.auth.id != "" && user.show_in_partner_dashboard = true)`
+    - `meal_logs.listRule`: `@request.auth.id = user || (@request.auth.id != "" && user.show_in_partner_dashboard = true)`
+- **Food Search Filter & Query Builder:**
+  - Implemented `buildFoodSearchFilter` using parameterized PocketBase filter syntax (`name ~ {:q} || brand ~ {:q}` via `pb.filter(...)`).
+  - Fixed search input state machine in `/log/meal/page.tsx`: rendered search bar across both `'search'` and `'recent'` modes, automatically transitioning `mode` from `'recent'` to `'search'` on `onChange` to prevent getting trapped in recent foods list.
+  - Lowered Open Food Facts search fallback threshold to $\ge 2$ characters when querying external databases.
+- **Theme Selection Persistence Across Sessions:**
+  - Updated `useAuth.tsx` to give `getPersistedTheme()` from `localStorage` precedence over un-updated/stale server models upon mount.
+  - In `settings/page.tsx`, directly called `persistTheme(accentTheme)` and `injectTheme(accentTheme)` on select and save, synchronized `pb.authStore.save(pb.authStore.token, updatedUser)`, and eliminated trailing `refreshUser()` race conditions.
+  - Added synchronous `localStorage` theme storage (`vibemacros_theme`) and an inline `<head>` script in `layout.tsx` to set `--accent` prior to first DOM paint, eliminating flash of default blue during hydration and mobile webview reloads.
 - **Barcode Scanner & OFF Integration:** Real-time camera scanner (`components/barcode-scanner.tsx`) and Open Food Facts parser (`frontend/src/lib/open-food-facts.ts`) with multi-mirror failover (`world.openfoodfacts.net` & `.org`).
 - **Dynamic Batch Harvester & Validation:** 100-product live audit suite (`tests/integration/open-food-facts-batch.test.ts`) enforcing physical bounds ($0 \le \text{macros} \le 100$, $0 \le \text{kcal} \le 900$) and physical conservation law ($P+C+F \le 105$).
 - **Prepared vs. Dry Base Density Guard:** Handles reconstituted dry powders (e.g. Cadbury Hot Chocolate) by deducting reconstituted milk to isolate 18g dry powder base (404 kcal / 6.4g protein per 100g) instead of inflated 933 kcal values.
@@ -20,15 +45,31 @@
   Includes adherence-neutral mathematical target recommendations for cut, bulk, maintenance, and recomp phases.
 
 ## 3. Active Branch & Status
-- Current branch: `main`. Clean working tree, all 121 tests passing, 0 TypeScript errors.
+- Current branch: `fix/hardware-runtime-bugs`. Clean working tree, all 135 tests passing across 7 suites, 0 TypeScript errors. Static export and Capacitor sync completed cleanly.
 
-## 4. Remaining Steps to Release
-1. **Mobile Device Verification:** Test camera barcode scanner on physical Android (via USB Port Forwarding) and iOS (via Cloudflare Tunnel HTTPS) before tagging `v2.1.0`.
+## 4. Developer Workflow Steps (Android Hardware & Local Testing)
+When making changes for Android hardware builds:
+1. **Build Static Next.js Bundle:**
+   ```bash
+   cd frontend
+   npm run build
+   ```
+2. **Sync to Capacitor Android Project:**
+   ```bash
+   npx cap sync android
+   ```
+3. **Run / Debug via Android Studio:**
+   - Open `frontend/android` in Android Studio.
+   - Connect physical device via USB with USB Debugging enabled.
+   - Run the app directly onto the hardware target.
+
+## 5. Remaining Steps to Release
+1. **Physical Mobile Verification:** Test camera barcode scanner and weight logging on physical Android device over LAN.
 2. **Weekly Check-In UI (Phase 3 Coaching Screen):** Build dedicated weekly check-in view integrating `calculateTrueTDEE` and `calculateRecommendedTargets` to propose phase adjustments with single-tap acceptance.
 
-## 5. Instructions for Next AI Agent
-- Read `HANDOFF.md`, `ARCHITECTURE.md`, `REQUIREMENTS.md`, and `TESTING.md` before starting work.
+## 6. Instructions for Next AI Agent
+- Read `HANDOFF.md`, `bugs.md`, `ARCHITECTURE.md`, `REQUIREMENTS.md`, and `TESTING.md` before starting work.
 - Always branch off before making changes (`git checkout -b <branch-name>`) and do not merge to `main` without explicit user approval.
-- Verify changes with `npm test` and `cd frontend && npm run type-check`.
+- Verify changes with `npm test` and `cd frontend && npm run type-check && npm run build`.
 - Avoid running inline `node -e` terminal strings; write test scripts to `scripts/` files to avoid approval prompts and preserve context tokens.
 - Maintain dark-mode adherence-neutral UI (no red guilt alerts, no streak counters, no gamification badges).

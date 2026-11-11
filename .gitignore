@@ -16,6 +16,8 @@ frontend/.env.local
 # PocketBase data — stored locally, backed up via backup.sh
 data/
 backups/
+pb_data/
+*.tsbuildinfo
 
 # Node
 node_modules/

@@ -11,8 +11,31 @@ const ACCENT_HEX: Record<AccentTheme, string> = {
   gunmetal:      '#9CA3AF',
 }
 
+export const THEME_STORAGE_KEY = 'vibemacros_theme'
+
+export function getPersistedTheme(): AccentTheme | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const val = localStorage.getItem(THEME_STORAGE_KEY)
+    if (val && val in ACCENT_HEX) return val as AccentTheme
+  } catch {
+    // Ignore storage access errors
+  }
+  return null
+}
+
+export function persistTheme(theme: AccentTheme): void {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, theme)
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export function injectTheme(theme: AccentTheme): void {
   if (typeof document === 'undefined') return
   const hex = ACCENT_HEX[theme] ?? ACCENT_HEX.electric_blue
   document.documentElement.style.setProperty('--accent', hex)
+  persistTheme(theme)
 }

@@ -31,8 +31,11 @@ export function usePhase(targetDate?: string): UsePhaseResult {
   const selectedDate = targetDate ?? todayDateString()
 
   useEffect(() => {
-    if (!user) {
+    const userId = pb.authStore.model?.id || user?.id
+    if (!userId || !pb.authStore.isValid) {
       setIsLoading(false)
+      setActivePhase(null)
+      setTrainingDay(null)
       return
     }
 
@@ -44,14 +47,18 @@ export function usePhase(targetDate?: string): UsePhaseResult {
         setError(null)
 
         const phases = await pb.collection('phases').getList(1, 1, {
-          filter: `user = "${user.id}" && status = "active"`,
+          filter: pb.filter('user = {:userId} && status = "active"', { userId }),
           sort: '-start_date',
         })
         if (!cancelled) setActivePhase((phases.items[0] as Phase) ?? null)
 
         try {
           const td = await pb.collection('training_days').getFirstListItem(
-            `user = "${user.id}" && date >= "${selectedDate} 00:00:00" && date <= "${selectedDate} 23:59:59"`
+            pb.filter('user = {:userId} && date >= {:startDate} && date <= {:endDate}', {
+              userId,
+              startDate: `${selectedDate} 00:00:00`,
+              endDate: `${selectedDate} 23:59:59`,
+            })
           )
           if (!cancelled) setTrainingDay(td as TrainingDay)
         } catch {
@@ -74,7 +81,8 @@ export function usePhase(targetDate?: string): UsePhaseResult {
   }, [user, selectedDate])
 
   const toggleTrainingDay = useCallback(async (): Promise<void> => {
-    if (!user) return
+    const userId = pb.authStore.model?.id || user?.id
+    if (!userId || !pb.authStore.isValid) return
     const newIsTraining = !(trainingDay?.is_training ?? false)
 
     if (trainingDay) {
@@ -84,8 +92,8 @@ export function usePhase(targetDate?: string): UsePhaseResult {
       setTrainingDay(updated as TrainingDay)
     } else {
       const created = await pb.collection('training_days').create({
-        user: user.id,
-        date: selectedDate,
+        user: userId,
+        date: `${selectedDate} 00:00:00`,
         is_training: newIsTraining,
         ...(activePhase ? { phase: activePhase.id } : {}),
       })
