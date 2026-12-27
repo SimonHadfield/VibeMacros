@@ -573,6 +573,35 @@ describe('Guest Mode: On-device offline persistence without active auth session'
     expect(logs[0].user).toBe(GUEST_USER_ID)
   })
 
+  it('upserts, edits across dates without duplication, and deletes weight logs', () => {
+    localStore.setGuestMode(true)
+    const base = {
+      collectionId: 'weight_logs',
+      collectionName: 'weight_logs',
+      created: new Date().toISOString(),
+      updated: new Date().toISOString(),
+      user: GUEST_USER_ID,
+      trend_weight_kg: 82.0,
+      ema_span_used: 7,
+    }
+
+    localStore.saveWeightLog({ ...base, id: 'w1', date: '2026-12-25 00:00:00', weight_kg: 82.0 })
+    // Same date upsert replaces without duplicate
+    localStore.saveWeightLog({ ...base, id: 'w1-dup', date: '2026-12-25 00:00:00', weight_kg: 81.6 })
+    expect(localStore.getWeightLogs()).toHaveLength(1)
+    expect(localStore.getWeightLogs()[0].weight_kg).toBe(81.6)
+
+    // Edit moving existing id to a new date replaces cleanly without duplicate
+    localStore.saveWeightLog({ ...base, id: 'w1-dup', date: '2026-12-26 00:00:00', weight_kg: 81.4 })
+    expect(localStore.getWeightLogs()).toHaveLength(1)
+    expect(localStore.getWeightLogs()[0].date.slice(0, 10)).toBe('2026-12-26')
+    expect(localStore.getWeightLogs()[0].weight_kg).toBe(81.4)
+
+    // Delete removes the entry
+    localStore.deleteWeightLog('w1-dup')
+    expect(localStore.getWeightLogs()).toHaveLength(0)
+  })
+
   it('successfully persists and retrieves meal logs and food items offline in guest mode', () => {
     localStore.setGuestMode(true)
     const foodItem = {

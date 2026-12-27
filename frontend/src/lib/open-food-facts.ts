@@ -35,6 +35,154 @@ const OFF_BASE_URLS = [
 
 const USER_AGENT = 'VibeMacros/2.1 (contact@vibemacros.org)'
 
+// ---------------------------------------------------------------------------
+// Persistent localStorage Cache (protects Open Food Facts API from repeat calls)
+// ---------------------------------------------------------------------------
+
+export const OFF_CACHE_STORAGE_KEY = 'vibemacros_off_cache'
+const MAX_CACHED_BARCODES = 200
+const MAX_CACHED_SEARCHES = 50
+const SEARCH_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+interface CachedBarcodeEntry {
+  item: ExternalFoodItem
+  cachedAt: number
+}
+
+interface CachedSearchEntry {
+  items: ExternalFoodItem[]
+  cachedAt: number
+}
+
+interface OffCacheStore {
+  barcodes: Record<string, CachedBarcodeEntry>
+  searches: Record<string, CachedSearchEntry>
+}
+
+function emptyCacheStore(): OffCacheStore {
+  return { barcodes: {}, searches: {} }
+}
+
+function readOffCache(): OffCacheStore {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return emptyCacheStore()
+  }
+  try {
+    const raw = window.localStorage.getItem(OFF_CACHE_STORAGE_KEY)
+    if (!raw) return emptyCacheStore()
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return emptyCacheStore()
+    return {
+      barcodes: parsed.barcodes && typeof parsed.barcodes === 'object' ? parsed.barcodes : {},
+      searches: parsed.searches && typeof parsed.searches === 'object' ? parsed.searches : {},
+    }
+  } catch {
+    return emptyCacheStore()
+  }
+}
+
+function evictOldest<T extends { cachedAt: number }>(
+  bucket: Record<string, T>,
+  maxSize: number
+): Record<string, T> {
+  const entries = Object.entries(bucket)
+  if (entries.length <= maxSize) return bucket
+  entries.sort((a, b) => (b[1]?.cachedAt ?? 0) - (a[1]?.cachedAt ?? 0))
+  const trimmed: Record<string, T> = {}
+  for (const [k, v] of entries.slice(0, maxSize)) {
+    trimmed[k] = v
+  }
+  return trimmed
+}
+
+function writeOffCache(store: OffCacheStore): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    const bounded: OffCacheStore = {
+      barcodes: evictOldest(store.barcodes, MAX_CACHED_BARCODES),
+      searches: evictOldest(store.searches, MAX_CACHED_SEARCHES),
+    }
+    window.localStorage.setItem(OFF_CACHE_STORAGE_KEY, JSON.stringify(bounded))
+  } catch {
+    // Ignore storage quota or serialization errors
+  }
+}
+
+export function normalizeBarcode(barcode: string): string {
+  return barcode.trim().replace(/\s+/g, '')
+}
+
+export function normalizeSearchCacheKey(query: string, country: string): string {
+  return `${country.toLowerCase().trim()}::${query.trim().toLowerCase().replace(/\s+/g, ' ')}`
+}
+
+export function getCachedBarcodeProduct(barcode: string): ExternalFoodItem | null {
+  const key = normalizeBarcode(barcode)
+  if (!key) return null
+  const store = readOffCache()
+  const entry = store.barcodes[key]
+  return entry?.item ?? null
+}
+
+export function cacheBarcodeProduct(barcode: string, item: ExternalFoodItem): void {
+  const key = normalizeBarcode(barcode)
+  if (!key || !item?.name) return
+  const store = readOffCache()
+  store.barcodes[key] = {
+    item: { ...item, barcode: item.barcode || key },
+    cachedAt: Date.now(),
+  }
+  writeOffCache(store)
+}
+
+export function getCachedSearchResults(
+  query: string,
+  country: string
+): ExternalFoodItem[] | null {
+  const key = normalizeSearchCacheKey(query, country)
+  if (!key || key.endsWith('::')) return null
+  const store = readOffCache()
+  const entry = store.searches[key]
+  if (!entry || !Array.isArray(entry.items)) return null
+  if (Date.now() - entry.cachedAt > SEARCH_CACHE_TTL_MS) {
+    return null
+  }
+  return entry.items
+}
+
+export function cacheSearchResults(
+  query: string,
+  country: string,
+  items: ExternalFoodItem[]
+): void {
+  if (!Array.isArray(items) || items.length === 0) return
+  const key = normalizeSearchCacheKey(query, country)
+  if (!key || key.endsWith('::')) return
+  const store = readOffCache()
+  store.searches[key] = {
+    items,
+    cachedAt: Date.now(),
+  }
+  writeOffCache(store)
+}
+
+export function getRecentCachedOffFoods(limit: number = 10): ExternalFoodItem[] {
+  const store = readOffCache()
+  return Object.values(store.barcodes)
+    .sort((a, b) => (b?.cachedAt ?? 0) - (a?.cachedAt ?? 0))
+    .slice(0, limit)
+    .map((entry) => entry.item)
+}
+
+export function clearOffCache(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    window.localStorage.removeItem(OFF_CACHE_STORAGE_KEY)
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 /**
  * Safely parse a nutrient value that could be a string, number, or undefined.
  */
@@ -203,14 +351,25 @@ export function extractEnergyKcal(
   const p3 = parseNutrientValue(nutriments['energy-kcal_value'] ?? nutriments['energy-kcal'])
   if (p3 > 0) return p3
 
-  // Priority 4: Convert energy-kj_100g or energy-kj_prepared_100g divided by 4.184
-  const kj = parseNutrientValue(
+  // Priority 4: Convert explicit kJ fields by dividing by 4.184;
+  // for bare energy fields, respect energy_unit / energy-unit so kcal values are not divided.
+  const explicitKj = parseNutrientValue(
     nutriments['energy-kj_100g'] ??
+    (!options?.isReconstituted ? nutriments['energy-kj_prepared_100g'] : undefined)
+  )
+  if (explicitKj > 0) return explicitKj / 4.184
+
+  const bareEnergy = parseNutrientValue(
     nutriments['energy_100g'] ??
-    (!options?.isReconstituted ? (nutriments['energy-kj_prepared_100g'] ?? nutriments['energy_prepared_100g']) : undefined) ??
+    (!options?.isReconstituted ? nutriments['energy_prepared_100g'] : undefined) ??
     nutriments['energy']
   )
-  if (kj > 0) return kj / 4.184
+  if (bareEnergy > 0) {
+    const energyUnit = String(nutriments['energy_unit'] ?? nutriments['energy-unit'] ?? '')
+      .trim()
+      .toLowerCase()
+    return energyUnit === 'kcal' ? bareEnergy : bareEnergy / 4.184
+  }
 
   // Priority 5: Derive from per-serving: (energy-kcal_prepared_serving / servingQuantity) * 100
   if (servingQuantity && servingQuantity > 0) {
@@ -237,21 +396,22 @@ export function parseServingGrams(
   servingQuantity: unknown,
   servingSizeStr: unknown
 ): { grams: number; label?: string } {
-  // If numeric serving_quantity is given
+  // If numeric serving_quantity is given, preserve up to 2 decimal places (e.g. 44.2g)
   const numQuantity = parseNutrientValue(servingQuantity)
-  let grams = numQuantity > 0 && numQuantity <= 5000 ? Math.round(numQuantity) : 100
+  const hasNumQuantity = numQuantity > 0 && numQuantity <= 5000
+  let grams = hasNumQuantity ? Math.round(numQuantity * 100) / 100 : 100
   let label: string | undefined
 
   if (typeof servingSizeStr === 'string' && servingSizeStr.trim()) {
     label = servingSizeStr.trim()
 
-    // If serving_quantity was missing, try parsing grams from string e.g. "45g" or "(45 g)"
-    if (grams === 100) {
+    // If serving_quantity was missing, try parsing grams from string e.g. "44.2g" or "(45 g)"
+    if (!hasNumQuantity) {
       const match = servingSizeStr.match(/(\d+(?:[.,]\d+)?)\s*(?:g|ml|gram)/i)
       if (match) {
         const parsed = parseFloat(match[1].replace(',', '.'))
         if (!isNaN(parsed) && parsed > 0 && parsed <= 5000) {
-          grams = Math.round(parsed)
+          grams = Math.round(parsed * 100) / 100
         }
       }
     }
@@ -395,9 +555,15 @@ export async function fetchProductByBarcode(
   barcode: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<ExternalFoodItem | null> {
-  const cleanBarcode = barcode.trim()
+  const cleanBarcode = normalizeBarcode(barcode)
   if (!cleanBarcode || !/^\d{4,18}$/.test(cleanBarcode)) {
     return null
+  }
+
+  // Check persistent localStorage cache first — zero network calls on hit
+  const cached = getCachedBarcodeProduct(cleanBarcode)
+  if (cached) {
+    return cached
   }
 
   for (const baseUrl of OFF_BASE_URLS) {
@@ -415,24 +581,35 @@ export async function fetchProductByBarcode(
       })
       clearTimeout(timeoutId)
 
+      // Stop immediately on rate limit — do not retry mirror or cache
+      if (res.status === 429) return null
       if (!res.ok) continue
 
       const data = await res.json()
-      if (data && (data.status === 1 || data.status_verbose === 'product found') && data.product) {
+      if (data && data.status === 1 && data.product) {
         const item = normalizeOffProduct(data.product)
         if (item) {
           // Ensure barcode is preserved from query
           item.barcode = cleanBarcode
+          cacheBarcodeProduct(cleanBarcode, item)
           return item
         }
       }
+
+      // Confirmed not found (status === 0) — do not cache or retry mirror
+      if (data && data.status === 0) {
+        return null
+      }
     } catch {
-      // Continue to next mirror on network/timeout error
+      // Continue to next mirror on network/timeout error (never cache)
     }
   }
 
   return null
 }
+
+/** Alias for fetchProductByBarcode */
+export const lookupBarcode = fetchProductByBarcode
 
 /**
  * Country code normalization and domain/locale mapping for OFF
@@ -471,13 +648,22 @@ export async function searchOpenFoodFacts(
   if (!trimmed || trimmed.length < 2) return []
 
   let countryCode = 'uk'
-  let actualFetch: typeof fetch = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch
+  let actualFetch: typeof fetch =
+    typeof window !== 'undefined' && typeof window.fetch === 'function'
+      ? window.fetch.bind(window)
+      : fetch
 
   if (typeof countryOrFetch === 'string') {
     countryCode = countryOrFetch.toLowerCase().trim()
     if (fetchImpl) actualFetch = fetchImpl
   } else if (typeof countryOrFetch === 'function') {
     actualFetch = countryOrFetch
+  }
+
+  // Check persistent localStorage cache first — zero network calls on hit
+  const cachedResults = getCachedSearchResults(trimmed, countryCode)
+  if (cachedResults) {
+    return cachedResults.slice(0, limit)
   }
 
   const offConfig: CountryOffConfig = COUNTRY_OFF_MAP[countryCode] || {
@@ -512,6 +698,8 @@ export async function searchOpenFoodFacts(
       })
       clearTimeout(timeoutId)
 
+      // Stop immediately on rate limit — do not retry mirror or cache
+      if (res.status === 429) return []
       if (!res.ok) continue
 
       const data = await res.json()
@@ -528,10 +716,13 @@ export async function searchOpenFoodFacts(
             results.push(item)
           }
         }
-        if (results.length > 0) return results
+        if (results.length > 0) {
+          cacheSearchResults(trimmed, countryCode, results)
+          return results
+        }
       }
     } catch {
-      // Continue to next mirror on error
+      // Continue to next mirror on error (never cache)
     }
   }
 
@@ -551,7 +742,16 @@ export const openFoodFacts = {
   normalizeOffProduct,
   normalizeFoodItem,
   fetchProductByBarcode,
+  lookupBarcode,
   searchOpenFoodFacts,
+  normalizeBarcode,
+  normalizeSearchCacheKey,
+  getCachedBarcodeProduct,
+  cacheBarcodeProduct,
+  getCachedSearchResults,
+  cacheSearchResults,
+  getRecentCachedOffFoods,
+  clearOffCache,
 }
 
 

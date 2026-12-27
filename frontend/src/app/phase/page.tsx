@@ -21,6 +21,7 @@ import {
   type BaselineDemographics,
   type GoalRateKgPerWeek,
 } from '@/lib/expenditure'
+import { calculateTreadmillCalories } from '@/lib/cardio'
 
 const PHASE_TYPE_OPTIONS: { value: Phase['phase_type']; label: string }[] = [
   { value: 'bulk',        label: 'Bulk' },
@@ -39,6 +40,20 @@ const PHASE_TYPE_CLASSES: Record<Phase['phase_type'], string> = {
 function todayDateString(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function parseLocalDateMs(dateStr: string): number {
+  const part = dateStr.slice(0, 10)
+  const [y, m, d] = part.split('-').map(Number)
+  if (!y || !m || !d) return NaN
+  return new Date(y, m - 1, d).getTime()
+}
+
+function calcDaysBetween(startStr: string, endStr: string): number {
+  const startMs = parseLocalDateMs(startStr)
+  const endMs = parseLocalDateMs(endStr)
+  if (isNaN(startMs) || isNaN(endMs)) return 0
+  return Math.round((endMs - startMs) / 86400000)
 }
 
 function parseNum(s: string): number { return parseFloat(s) }
@@ -65,6 +80,9 @@ interface PhaseForm {
   start_bf_pct: string
   start_waist_cm: string
   start_muscle_kg: string
+  cardio_target_minutes: string
+  cardio_default_speed_kph: string
+  cardio_default_incline_pct: string
 }
 
 interface CompleteForm {
@@ -86,6 +104,7 @@ function emptyPhaseForm(): PhaseForm {
     train_calories: '', train_protein_g: '', train_carbs_g: '', train_fat_g: '',
     rest_calories:  '', rest_protein_g:  '', rest_carbs_g:  '', rest_fat_g:  '',
     start_weight_kg: '', start_bf_pct: '', start_waist_cm: '', start_muscle_kg: '',
+    cardio_target_minutes: '', cardio_default_speed_kph: '', cardio_default_incline_pct: '0',
   }
 }
 
@@ -109,6 +128,17 @@ function PhasePageContent() {
   const [calcPreset, setCalcPreset] = useState<'high_protein' | 'balanced' | 'low_carb'>('high_protein')
 
   const [phaseForm, setPhaseForm] = useState<PhaseForm>(emptyPhaseForm())
+
+  const cardioKcal = (() => {
+    const weight = latestTrend?.trend_weight_kg ?? parseOpt(phaseForm.start_weight_kg)
+    const minutes = parseOpt(phaseForm.cardio_target_minutes)
+    const speed = parseOpt(phaseForm.cardio_default_speed_kph)
+    const incline = parseOpt(phaseForm.cardio_default_incline_pct)
+    if (weight === undefined || minutes === undefined || speed === undefined || incline === undefined) {
+      return null
+    }
+    return calculateTreadmillCalories(weight, speed, incline, minutes)
+  })()
   const [completeForm, setCompleteForm] = useState<CompleteForm>({
     end_weight_kg: '', end_bf_pct: '', end_waist_cm: '', end_muscle_kg: '',
   })
@@ -197,6 +227,8 @@ function PhasePageContent() {
       const tf = parseOpt(f.train_fat_g)
       const rc = f.separate_rest_targets ? parseOpt(f.rest_carbs_g) : tc
       const rf = f.separate_rest_targets ? parseOpt(f.rest_fat_g) : tf
+      const rawIncline = parseOpt(f.cardio_default_incline_pct)
+      const cardioIncline = rawIncline === 0 || rawIncline === 5 || rawIncline === 10 ? rawIncline : undefined
 
       if (isGuest) {
         const guestPhase: Phase = {
@@ -223,6 +255,9 @@ function PhasePageContent() {
           start_bf_pct: parseOpt(f.start_bf_pct),
           start_waist_cm: parseOpt(f.start_waist_cm),
           start_muscle_kg: parseOpt(f.start_muscle_kg),
+          cardio_target_minutes: parseOpt(f.cardio_target_minutes),
+          cardio_default_speed_kph: parseOpt(f.cardio_default_speed_kph),
+          cardio_default_incline_pct: cardioIncline,
         }
         localStore.savePhase(guestPhase)
         router.push('/dashboard')
@@ -248,6 +283,9 @@ function PhasePageContent() {
         start_bf_pct: parseOpt(f.start_bf_pct),
         start_waist_cm: parseOpt(f.start_waist_cm),
         start_muscle_kg: parseOpt(f.start_muscle_kg),
+        cardio_target_minutes: parseOpt(f.cardio_target_minutes),
+        cardio_default_speed_kph: parseOpt(f.cardio_default_speed_kph),
+        cardio_default_incline_pct: cardioIncline,
       })
 
       await pb.collection('phases').create(payload)
@@ -371,7 +409,7 @@ function PhasePageContent() {
   }
 
   // ── Form field helper ──
-  function fieldProps(label: string, value: string, setter: (v: string) => void, required = false, hint?: string) {
+  function fieldProps(label: string, value: string, setter: (v: string) => void, required = false, hint?: string, step?: number) {
     return (
       <div key={label} className="flex flex-col gap-1.5">
         <label style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-medium">
@@ -385,6 +423,7 @@ function PhasePageContent() {
         <input
           type="number"
           inputMode="decimal"
+          step={step}
           value={value}
           onChange={(e) => setter(e.target.value)}
           style={{
@@ -399,9 +438,7 @@ function PhasePageContent() {
   }
 
   const daysActive = activePhase
-    ? Math.floor(
-        (Date.now() - new Date(activePhase.start_date).getTime()) / 86400000
-      )
+    ? Math.max(0, calcDaysBetween(activePhase.start_date, todayDateString()))
     : 0
 
   return (
@@ -410,9 +447,20 @@ function PhasePageContent() {
       className="max-w-lg mx-auto px-4 py-6 pb-24"
     >
       <div className="mb-6">
-        <Link href="/dashboard" style={{ color: 'var(--text-muted)' }} className="text-sm">
-          ← Back
-        </Link>
+        {view === 'history' || view === 'new-form' || view === 'completing' ? (
+          <button
+            type="button"
+            onClick={() => setView(activePhase ? 'active' : 'no-phase')}
+            style={{ color: 'var(--text-muted)' }}
+            className="text-sm"
+          >
+            ← Back
+          </button>
+        ) : (
+          <Link href="/dashboard" style={{ color: 'var(--text-muted)' }} className="text-sm">
+            ← Back
+          </Link>
+        )}
       </div>
 
       <h1 style={{ color: 'var(--text-primary)' }} className="text-xl font-bold mb-6">
@@ -762,6 +810,43 @@ function PhasePageContent() {
             {fieldProps('Fat g', phaseForm.train_fat_g, (v) => setPhaseForm((f) => ({ ...f, train_fat_g: v })))}
           </div>
 
+          {/* Daily Cardio Target */}
+          <div
+            style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+            className="rounded-2xl p-5 flex flex-col gap-4"
+          >
+            <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-semibold">
+              Daily Cardio Target (optional)
+            </p>
+            {fieldProps('Duration min', phaseForm.cardio_target_minutes, (v) => setPhaseForm((f) => ({ ...f, cardio_target_minutes: v })))}
+            {fieldProps('Speed km/h', phaseForm.cardio_default_speed_kph, (v) => setPhaseForm((f) => ({ ...f, cardio_default_speed_kph: v })), false, undefined, 0.1)}
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', marginBottom: '6px', fontSize: '13px', fontWeight: '500', color: 'var(--text-muted)' }}>
+                Incline %
+              </label>
+              <div className="flex gap-2">
+                {[0, 5, 10].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setPhaseForm((f) => ({ ...f, cardio_default_incline_pct: String(v) }))}
+                    style={
+                      phaseForm.cardio_default_incline_pct === String(v)
+                        ? { backgroundColor: 'var(--accent)', color: 'white', border: '1px solid var(--accent)' }
+                        : { backgroundColor: 'var(--bg-secondary)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
+                    }
+                    className="flex-1 rounded-lg py-2 text-sm font-medium"
+                  >
+                    {v}%
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p style={{ color: 'var(--text-muted)' }} className="text-xs">
+              Est. burn: <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{cardioKcal ?? '—'}</span> kcal
+            </p>
+          </div>
+
           {/* Optional separate rest-day target toggle */}
           <div
             style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
@@ -1000,13 +1085,6 @@ function PhasePageContent() {
       {/* ── HISTORY ── */}
       {view === 'history' && (
         <div className="flex flex-col gap-4">
-          <button
-            onClick={() => setView(activePhase ? 'active' : 'no-phase')}
-            style={{ color: 'var(--text-muted)' }}
-            className="text-sm self-start"
-          >
-            ← Back
-          </button>
           <h2 style={{ color: 'var(--text-primary)' }} className="font-semibold">
             Phase History
           </h2>
@@ -1020,35 +1098,61 @@ function PhasePageContent() {
               No completed phases yet
             </p>
           )}
-          {historyPhases.map((phase) => (
-            <div
-              key={phase.id}
-              style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-              className="rounded-2xl px-5 py-4"
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <p style={{ color: 'var(--text-primary)' }} className="font-medium">
-                    {phase.name}
-                  </p>
-                  <span
-                    className={`text-xs font-bold uppercase tracking-widest px-1.5 py-0.5 rounded border ${PHASE_TYPE_CLASSES[phase.phase_type]}`}
-                  >
-                    {phase.phase_type}
-                  </span>
+          {historyPhases.map((phase) => {
+            const startStr = phase.start_date.slice(0, 10)
+            const endStr = phase.end_date ? phase.end_date.slice(0, 10) : null
+            const isActiveOrOngoing = phase.status === 'active' || !endStr
+            const dateLabel = isActiveOrOngoing
+              ? (() => {
+                  const elapsed = Math.max(0, calcDaysBetween(startStr, todayDateString()))
+                  return `${startStr} → Ongoing · ${elapsed} day${elapsed !== 1 ? 's' : ''}`
+                })()
+              : endStr === startStr
+              ? `${startStr} · Completed same day`
+              : (() => {
+                  const days = Math.max(1, calcDaysBetween(startStr, endStr))
+                  return `${startStr} → ${endStr} · ${days} day${days !== 1 ? 's' : ''}`
+                })()
+
+            return (
+              <div
+                key={phase.id}
+                style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+                className="rounded-2xl px-5 py-4"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <p style={{ color: 'var(--text-primary)' }} className="font-medium">
+                      {phase.name}
+                    </p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span
+                        className={`text-xs font-bold uppercase tracking-widest px-1.5 py-0.5 rounded border ${PHASE_TYPE_CLASSES[phase.phase_type]}`}
+                      >
+                        {phase.phase_type}
+                      </span>
+                      {isActiveOrOngoing && (
+                        <span
+                          style={{ color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                          className="text-xs font-bold uppercase tracking-widest px-1.5 py-0.5 rounded border"
+                        >
+                          Active
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {phase.start_weight_kg && (
+                    <p style={{ color: 'var(--text-muted)' }} className="text-sm tabular-nums">
+                      {phase.start_weight_kg} kg
+                    </p>
+                  )}
                 </div>
-                {phase.start_weight_kg && (
-                  <p style={{ color: 'var(--text-muted)' }} className="text-sm tabular-nums">
-                    {phase.start_weight_kg} kg
-                  </p>
-                )}
+                <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-2">
+                  {dateLabel}
+                </p>
               </div>
-              <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-2">
-                {phase.start_date.slice(0, 10)}
-                {phase.end_date ? ` → ${phase.end_date.slice(0, 10)}` : ' → present'}
-              </p>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </main>

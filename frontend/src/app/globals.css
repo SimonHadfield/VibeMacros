@@ -12,3 +12,18 @@
   /* --accent is injected per-user on login via lib/theme.ts */
   --accent: #3B82F6;
 }
+
+/* Hide native Android WebView video play overlay / controls inside barcode scanner */
+#vibe-barcode-scanner-view video::-webkit-media-controls,
+#vibe-barcode-scanner-view video::-webkit-media-controls-start-playback-button,
+#vibe-barcode-scanner-view video::-webkit-media-controls-panel,
+#vibe-barcode-scanner-view video::-webkit-media-controls-play-button {
+  display: none !important;
+  -webkit-appearance: none !important;
+  opacity: 0 !important;
+}
+
+#vibe-barcode-scanner-view video {
+  background: transparent !important;
+  object-fit: cover !important;
+}

@@ -59,6 +59,9 @@ export default function SettingsPage() {
   const [proteinValue,  setProteinValue]  = useState('2.2')
   const [emaSpan,       setEmaSpan]       = useState('7')
   const [cycleTracking, setCycleTracking] = useState(false)
+  const [cardioTargetMin, setCardioTargetMin] = useState('')
+  const [cardioDefaultSpeed, setCardioDefaultSpeed] = useState('4.0')
+  const [cardioDefaultIncline, setCardioDefaultIncline] = useState<0 | 5 | 10>(5)
   const [isSaving,      setIsSaving]      = useState(false)
   const [savedMsg,      setSavedMsg]      = useState('')
 
@@ -80,6 +83,14 @@ export default function SettingsPage() {
     const ema = user.ema_span_default
     setEmaSpan(ema && ema > 0 ? String(ema) : '7')
     setCycleTracking(user.cycle_tracking_enabled ?? false)
+
+    const savedCardio = localStore.getCardioSettings()
+    const targetMin = savedCardio?.cardio_target_minutes ?? user.cardio_target_minutes ?? 0
+    setCardioTargetMin(targetMin > 0 ? String(targetMin) : '')
+    const defaultSpeed = savedCardio?.cardio_default_speed_kph ?? user.cardio_default_speed_kph ?? 4.0
+    setCardioDefaultSpeed(defaultSpeed > 0 ? String(defaultSpeed) : '4.0')
+    const defaultIncline = savedCardio?.cardio_default_incline_pct ?? user.cardio_default_incline_pct ?? 5
+    setCardioDefaultIncline(defaultIncline === 0 || defaultIncline === 5 || defaultIncline === 10 ? defaultIncline : 5)
   }, [user])
 
   if (authLoading || !user) {
@@ -118,6 +129,18 @@ export default function SettingsPage() {
       const finalEma = isNaN(parsedEma) || parsedEma <= 0 ? 7 : Math.max(3, Math.min(30, parsedEma))
       const finalProt = isNaN(parsedProt) || parsedProt <= 0 ? 2.2 : parsedProt
 
+      const parsedCardioTarget = parseInt(cardioTargetMin, 10)
+      const parsedCardioSpeed = parseFloat(cardioDefaultSpeed)
+      const finalCardioTarget = isNaN(parsedCardioTarget) || parsedCardioTarget < 0 ? 0 : parsedCardioTarget
+      const finalCardioSpeed = isNaN(parsedCardioSpeed) || parsedCardioSpeed <= 0 ? 4.0 : parsedCardioSpeed
+
+      // Always persist standalone cardio settings locally so Dashboard/Cardio work without a Phase
+      localStore.saveCardioSettings({
+        cardio_target_minutes: finalCardioTarget,
+        cardio_default_speed_kph: finalCardioSpeed,
+        cardio_default_incline_pct: cardioDefaultIncline,
+      })
+
       const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
       if (isGuest) {
         localStore.saveGuestProfile({
@@ -128,6 +151,9 @@ export default function SettingsPage() {
           protein_goal_value: finalProt,
           ema_span_default: finalEma,
           cycle_tracking_enabled: cycleTracking,
+          cardio_target_minutes: finalCardioTarget,
+          cardio_default_speed_kph: finalCardioSpeed,
+          cardio_default_incline_pct: cardioDefaultIncline,
         })
         await refreshUser()
       } else if (user.id) {
@@ -141,6 +167,9 @@ export default function SettingsPage() {
             protein_goal_value:     finalProt,
             ema_span_default:       finalEma,
             cycle_tracking_enabled: cycleTracking,
+            cardio_target_minutes: finalCardioTarget,
+            cardio_default_speed_kph: finalCardioSpeed,
+            cardio_default_incline_pct: cardioDefaultIncline,
           })
           try {
             pb.authStore.save(pb.authStore.token, updatedUser)
@@ -154,6 +183,8 @@ export default function SettingsPage() {
 
       setEmaSpan(String(finalEma))
       setProteinValue(String(finalProt))
+      setCardioTargetMin(finalCardioTarget > 0 ? String(finalCardioTarget) : '')
+      setCardioDefaultSpeed(String(finalCardioSpeed))
       setSavedMsg('Saved')
       setTimeout(() => setSavedMsg(''), 2000)
     } catch (err) {
@@ -396,6 +427,104 @@ export default function SettingsPage() {
               </button>
             </div>
           )}
+        </div>
+      </section>
+
+      {/* ── CARDIO TARGET ── */}
+      <section className="mb-6">
+        <h2
+          style={{ color: 'var(--text-muted)' }}
+          className="text-xs font-semibold uppercase tracking-widest mb-3"
+        >
+          Cardio Target
+        </h2>
+        <div
+          style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+          className="rounded-xl overflow-hidden"
+        >
+          <div
+            style={{ borderBottom: '1px solid var(--border)' }}
+            className="flex items-center px-4 py-3 gap-3"
+          >
+            <div className="flex-1">
+              <p style={{ color: 'var(--text-primary)' }} className="text-sm">
+                Daily target
+              </p>
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
+                Used when no active phase overrides it
+              </p>
+            </div>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              value={cardioTargetMin}
+              onChange={(e) => setCardioTargetMin(e.target.value)}
+              placeholder="0"
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+              className="w-20 text-center rounded-lg py-1.5 text-sm tabular-nums"
+            />
+            <span style={{ color: 'var(--text-muted)' }} className="text-xs shrink-0">
+              min
+            </span>
+          </div>
+
+          <div
+            style={{ borderBottom: '1px solid var(--border)' }}
+            className="flex items-center px-4 py-3 gap-3"
+          >
+            <p style={{ color: 'var(--text-primary)' }} className="text-sm flex-1">
+              Default speed
+            </p>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              value={cardioDefaultSpeed}
+              onChange={(e) => setCardioDefaultSpeed(e.target.value)}
+              placeholder="4.0"
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+              className="w-20 text-center rounded-lg py-1.5 text-sm tabular-nums"
+            />
+            <span style={{ color: 'var(--text-muted)' }} className="text-xs shrink-0">
+              km/h
+            </span>
+          </div>
+
+          <div className="px-4 py-3">
+            <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-wider font-medium mb-2">
+              Default incline
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              {([0, 5, 10] as const).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setCardioDefaultIncline(preset)}
+                  style={
+                    cardioDefaultIncline === preset
+                      ? { backgroundColor: 'var(--accent)', color: '#fff', border: '1px solid var(--accent)' }
+                      : {
+                          backgroundColor: 'var(--bg-secondary)',
+                          color: 'var(--text-muted)',
+                          border: '1px solid var(--border)',
+                        }
+                  }
+                  className="rounded-lg py-1.5 text-xs font-semibold transition-all"
+                >
+                  {preset}%
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 

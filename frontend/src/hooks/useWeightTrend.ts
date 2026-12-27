@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { pb, localStore, GUEST_USER_ID } from '@/lib/pocketbase'
 import type { WeightLog } from '@/lib/pocketbase'
 import { calculateEMASeries } from '@/lib/ema'
@@ -12,6 +12,7 @@ interface UseWeightTrendResult {
   emaSeries: EMAResult[]
   latestTrend: EMAResult | null
   isLoading: boolean
+  refresh: () => void
 }
 
 export function useWeightTrend(): UseWeightTrendResult {
@@ -20,6 +21,11 @@ export function useWeightTrend(): UseWeightTrendResult {
   const [emaSeries, setEmaSeries] = useState<EMAResult[]>([])
   const [latestTrend, setLatestTrend] = useState<EMAResult | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [refreshKey, setRefreshKey] = useState(0)
+
+  const refresh = useCallback(() => {
+    setRefreshKey((k) => k + 1)
+  }, [])
 
   useEffect(() => {
     const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
@@ -72,7 +78,7 @@ export function useWeightTrend(): UseWeightTrendResult {
     return () => {
       cancelled = true
     }
-  }, [user])
+  }, [user, refreshKey])
 
-  return { weightLogs, emaSeries, latestTrend, isLoading }
+  return { weightLogs, emaSeries, latestTrend, isLoading, refresh }
 }

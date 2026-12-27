@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
@@ -18,11 +17,37 @@ function todayDateString(): string {
   return `${y}-${m}-${day}`
 }
 
-export default function WeightLogPage() {
-  const router = useRouter()
-  const { user } = useAuth()
-  const { latestTrend, isLoading: trendLoading } = useWeightTrend()
+function formatLocalWeightDate(dateStr: string): string {
+  const datePart = dateStr.slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) return datePart
 
+  const [y, m, d] = datePart.split('-').map(Number)
+  const localDate = new Date(y, m - 1, d)
+  if (isNaN(localDate.getTime())) return datePart
+
+  const base = localDate.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  })
+
+  const now = new Date()
+  if (datePart === todayDateString()) return `${base} (Today)`
+
+  const yesterday = new Date(now)
+  yesterday.setDate(yesterday.getDate() - 1)
+  const yStr = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`
+  if (datePart === yStr) return `${base} (Yesterday)`
+
+  return base
+}
+
+export default function WeightLogPage() {
+  const { user } = useAuth()
+  const { weightLogs, latestTrend, isLoading: trendLoading, refresh: refreshTrend } = useWeightTrend()
+
+  const [selectedDate, setSelectedDate] = useState<string>(() => todayDateString())
+  const [editingLogId, setEditingLogId] = useState<string | null>(null)
   const [weightInput, setWeightInput] = useState('')
   const [bodyCompOpen, setBodyCompOpen] = useState(false)
   const [bfPct, setBfPct] = useState('')
@@ -32,6 +57,7 @@ export default function WeightLogPage() {
   const [notes, setNotes] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [savedNotice, setSavedNotice] = useState<string | null>(null)
 
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -51,7 +77,23 @@ export default function WeightLogPage() {
       ? parsedWeight
       : null
 
+  const resetForm = () => {
+    setEditingLogId(null)
+    setWeightInput('')
+    setBfPct('')
+    setWaistCm('')
+    setMuscleMassKg('')
+    setIsCycleDay1(false)
+    setNotes('')
+    setBodyCompOpen(false)
+  }
+
   const handleSubmit = async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedDate)) {
+      setError('Please select a valid date')
+      return
+    }
+
     const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
     const userId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
 
@@ -66,52 +108,30 @@ export default function WeightLogPage() {
 
     setIsSubmitting(true)
     setError(null)
+    setSavedNotice(null)
 
     try {
-      const today = todayDateString()
+      const targetDateStr = `${selectedDate} 00:00:00`
+      const cycleAware = user?.cycle_tracking_enabled ?? false
 
       if (isGuest) {
-        // Guest mode - local storage pipeline
-        const historical = localStore
-          .getWeightLogs()
-          .filter((l) => !l.date.startsWith(today))
-          .sort((a, b) => a.date.localeCompare(b.date))
+        const allGuest = localStore.getWeightLogs()
+        const existingMatch = allGuest.find(
+          (l) => l.id === editingLogId || l.date.slice(0, 10) === selectedDate
+        )
+        const others = allGuest.filter(
+          (l) => l.id !== editingLogId && l.date.slice(0, 10) !== selectedDate
+        )
 
-        const entries: WeightEntry[] = historical.map((l) => ({
-          date: l.date,
-          weight_kg: l.weight_kg,
-          is_cycle_day1: l.is_cycle_day1,
-        }))
-        entries.push({
-          date: `${today} 00:00:00`,
-          weight_kg: parsedWeight,
-          is_cycle_day1: isCycleDay1,
-        })
-
-        let trendWeight: number
-        let emaSpanUsed: number
-
-        if (entries.length === 1) {
-          trendWeight = Math.round(parsedWeight * 100) / 100
-          emaSpanUsed = span
-        } else {
-          const series = calculateEMASeries(entries, span, user?.cycle_tracking_enabled ?? false)
-          const todayResult = series[series.length - 1]
-          trendWeight = todayResult.trend_weight_kg
-          emaSpanUsed = todayResult.ema_span_used
-        }
-
-        const logRecord: WeightLog = {
-          id: `guest-weight-${Date.now()}`,
+        const draftRecord: WeightLog = {
+          id: editingLogId || existingMatch?.id || `guest-weight-${Date.now()}`,
           collectionId: 'weight_logs',
           collectionName: 'weight_logs',
-          created: new Date().toISOString(),
+          created: existingMatch?.created || new Date().toISOString(),
           updated: new Date().toISOString(),
           user: GUEST_USER_ID,
-          date: `${today} 00:00:00`,
+          date: targetDateStr,
           weight_kg: parsedWeight,
-          trend_weight_kg: trendWeight,
-          ema_span_used: emaSpanUsed,
           is_cycle_day1: isCycleDay1,
           notes: notes.trim() || undefined,
           bf_pct: bfPct.trim() ? parseFloat(bfPct) : undefined,
@@ -119,48 +139,73 @@ export default function WeightLogPage() {
           muscle_kg: muscleMassKg.trim() ? parseFloat(muscleMassKg) : undefined,
         }
 
-        localStore.saveWeightLog(logRecord)
-        router.push('/dashboard')
+        const combined = [...others, draftRecord].sort((a, b) =>
+          a.date.slice(0, 10).localeCompare(b.date.slice(0, 10))
+        )
+        const series = calculateEMASeries(
+          combined.map((l) => ({
+            date: l.date.slice(0, 10),
+            weight_kg: l.weight_kg,
+            is_cycle_day1: l.is_cycle_day1,
+          })),
+          span,
+          cycleAware
+        )
+        const trendByDate = new Map(series.map((r) => [r.date.slice(0, 10), r]))
+
+        // Remove stale old date if editing moved the entry to a different date
+        if (editingLogId && existingMatch && existingMatch.date.slice(0, 10) !== selectedDate) {
+          localStore.deleteWeightLog(editingLogId)
+        }
+
+        // Persist all entries with refreshed EMA trend weights
+        for (const rec of combined) {
+          const ema = trendByDate.get(rec.date.slice(0, 10))
+          localStore.saveWeightLog({
+            ...rec,
+            trend_weight_kg: ema ? ema.trend_weight_kg : rec.weight_kg,
+            ema_span_used: ema ? ema.ema_span_used : span,
+          })
+        }
+
+        const wasEdit = Boolean(editingLogId)
+        resetForm()
+        setSavedNotice(wasEdit ? `Updated weight for ${selectedDate}` : `Saved ${parsedWeight} kg for ${selectedDate}`)
+        refreshTrend()
         return
       }
 
-      // Fetch recent logs to compute EMA (exclude today if present)
-      const result = await pb.collection('weight_logs').getList(1, 30, {
+      // PocketBase mode: fetch up to 200 recent logs to compute EMA cleanly across backfills/edits
+      const result = await pb.collection('weight_logs').getList(1, 200, {
         filter: pb.filter('user = {:userId}', { userId }),
         sort: '-date',
       })
-      const historical = (result.items as WeightLog[])
-        .reverse()
-        .filter((l) => !l.date.startsWith(today))
+      const historical = (result.items as WeightLog[]).filter(
+        (l) => l.id !== editingLogId && l.date.slice(0, 10) !== selectedDate
+      )
 
-      const entries: WeightEntry[] = historical.map((l) => ({
-        date: l.date,
-        weight_kg: l.weight_kg,
-        is_cycle_day1: l.is_cycle_day1,
-      }))
-      entries.push({
-        date: `${today} 00:00:00`,
-        weight_kg: parsedWeight,
-        is_cycle_day1: isCycleDay1,
-      })
+      const entries: WeightEntry[] = [
+        ...historical.map((l) => ({
+          date: l.date.slice(0, 10),
+          weight_kg: l.weight_kg,
+          is_cycle_day1: l.is_cycle_day1,
+        })),
+        {
+          date: selectedDate,
+          weight_kg: parsedWeight,
+          is_cycle_day1: isCycleDay1,
+        },
+      ].sort((a, b) => a.date.localeCompare(b.date))
 
-      // For a user's first weight entry, trend weight simply equals the raw scale weight
-      let trendWeight: number
-      let emaSpanUsed: number
-
-      if (entries.length === 1) {
-        trendWeight = Math.round(parsedWeight * 100) / 100
-        emaSpanUsed = span
-      } else {
-        const series = calculateEMASeries(entries, span, user?.cycle_tracking_enabled ?? false)
-        const todayResult = series[series.length - 1]
-        trendWeight = todayResult.trend_weight_kg
-        emaSpanUsed = todayResult.ema_span_used
-      }
+      const series = calculateEMASeries(entries, span, cycleAware)
+      const computed =
+        series.find((r) => r.date.slice(0, 10) === selectedDate) ?? series[series.length - 1]
+      const trendWeight = computed ? computed.trend_weight_kg : Math.round(parsedWeight * 100) / 100
+      const emaSpanUsed = computed ? computed.ema_span_used : span
 
       const payload = formatWeightLogPayload({
         user: userId,
-        date: `${today} 00:00:00`,
+        date: targetDateStr,
         weight_kg: parsedWeight,
         trend_weight_kg: trendWeight,
         ema_span_used: emaSpanUsed,
@@ -171,23 +216,30 @@ export default function WeightLogPage() {
         muscle_kg: muscleMassKg.trim() ? parseFloat(muscleMassKg) : undefined,
       })
 
-      // Upsert: update if today's record exists, else create
-      try {
-        const existing = await pb
-          .collection('weight_logs')
-          .getFirstListItem(
-            pb.filter('user = {:userId} && date >= {:startDate} && date <= {:endDate}', {
-              userId,
-              startDate: `${today} 00:00:00`,
-              endDate: `${today} 23:59:59`,
-            })
-          )
-        await pb.collection('weight_logs').update(existing.id, payload)
-      } catch {
-        await pb.collection('weight_logs').create(payload)
+      if (editingLogId) {
+        await pb.collection('weight_logs').update(editingLogId, payload)
+      } else {
+        // Upsert by selectedDate
+        try {
+          const existing = await pb
+            .collection('weight_logs')
+            .getFirstListItem(
+              pb.filter('user = {:userId} && date >= {:startDate} && date <= {:endDate}', {
+                userId,
+                startDate: `${selectedDate} 00:00:00`,
+                endDate: `${selectedDate} 23:59:59`,
+              })
+            )
+          await pb.collection('weight_logs').update(existing.id, payload)
+        } catch {
+          await pb.collection('weight_logs').create(payload)
+        }
       }
 
-      router.push('/dashboard')
+      const wasEdit = Boolean(editingLogId)
+      resetForm()
+      setSavedNotice(wasEdit ? `Updated weight for ${selectedDate}` : `Saved ${parsedWeight} kg for ${selectedDate}`)
+      refreshTrend()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save — please try again')
     } finally {
@@ -195,7 +247,78 @@ export default function WeightLogPage() {
     }
   }
 
+  const handleEditLog = (log: WeightLog) => {
+    setEditingLogId(log.id)
+    setSelectedDate(log.date.slice(0, 10))
+    setWeightInput(String(log.weight_kg))
+    setBfPct(log.bf_pct != null ? String(log.bf_pct) : '')
+    setWaistCm(log.waist_cm != null ? String(log.waist_cm) : '')
+    setMuscleMassKg(log.muscle_kg != null ? String(log.muscle_kg) : '')
+    setIsCycleDay1(Boolean(log.is_cycle_day1))
+    setNotes(log.notes ?? '')
+    if (log.bf_pct != null || log.waist_cm != null || log.muscle_kg != null) {
+      setBodyCompOpen(true)
+    }
+    setError(null)
+    setSavedNotice(null)
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  }
+
+  const handleDeleteLog = async (id: string) => {
+    setError(null)
+    setSavedNotice(null)
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+
+    try {
+      if (isGuest) {
+        localStore.deleteWeightLog(id)
+        // Recompute EMA for remaining guest entries
+        const remaining = localStore.getWeightLogs().sort((a, b) =>
+          a.date.slice(0, 10).localeCompare(b.date.slice(0, 10))
+        )
+        if (remaining.length > 0) {
+          const series = calculateEMASeries(
+            remaining.map((l) => ({
+              date: l.date.slice(0, 10),
+              weight_kg: l.weight_kg,
+              is_cycle_day1: l.is_cycle_day1,
+            })),
+            span,
+            user?.cycle_tracking_enabled ?? false
+          )
+          const byDate = new Map(series.map((r) => [r.date.slice(0, 10), r]))
+          for (const rec of remaining) {
+            const ema = byDate.get(rec.date.slice(0, 10))
+            if (ema) {
+              localStore.saveWeightLog({
+                ...rec,
+                trend_weight_kg: ema.trend_weight_kg,
+                ema_span_used: ema.ema_span_used,
+              })
+            }
+          }
+        }
+      } else {
+        await pb.collection('weight_logs').delete(id)
+      }
+
+      if (editingLogId === id) {
+        resetForm()
+        setSelectedDate(todayDateString())
+      }
+      refreshTrend()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete entry')
+    }
+  }
+
   const cycleEnabled = user?.cycle_tracking_enabled === true
+
+  const recentLogs = [...weightLogs]
+    .sort((a, b) => b.date.slice(0, 10).localeCompare(a.date.slice(0, 10)))
+    .slice(0, 15)
 
   return (
     <main
@@ -213,9 +336,38 @@ export default function WeightLogPage() {
         </Link>
       </div>
 
-      <h1 style={{ color: 'var(--text-primary)' }} className="text-xl font-bold mb-8">
-        Log Weight
+      <h1 style={{ color: 'var(--text-primary)' }} className="text-xl font-bold mb-6">
+        {editingLogId ? 'Edit Weight' : 'Log Weight'}
       </h1>
+
+      {/* Date Picker */}
+      <div
+        style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+        className="rounded-2xl px-5 py-4 mb-6 flex items-center justify-between gap-3"
+      >
+        <label
+          htmlFor="weight-date"
+          style={{ color: 'var(--text-muted)' }}
+          className="text-xs uppercase tracking-widest font-medium shrink-0"
+        >
+          Date
+        </label>
+        <input
+          id="weight-date"
+          type="date"
+          value={selectedDate}
+          onChange={(e) => {
+            setSelectedDate(e.target.value)
+            setSavedNotice(null)
+          }}
+          style={{
+            backgroundColor: 'var(--bg-secondary)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-primary)',
+          }}
+          className="rounded-lg px-3 py-2 text-sm outline-none"
+        />
+      </div>
 
       {/* Weight input */}
       <div className="flex items-center justify-center gap-3 mb-4">
@@ -223,8 +375,12 @@ export default function WeightLogPage() {
           ref={inputRef}
           type="number"
           inputMode="decimal"
+          step="0.1"
           value={weightInput}
-          onChange={(e) => setWeightInput(e.target.value)}
+          onChange={(e) => {
+            setWeightInput(e.target.value)
+            setSavedNotice(null)
+          }}
           placeholder={
             !trendLoading && latestTrend
               ? String(latestTrend.trend_weight_kg)
@@ -271,6 +427,7 @@ export default function WeightLogPage() {
         className="rounded-2xl mb-4 overflow-hidden"
       >
         <button
+          type="button"
           onClick={() => setBodyCompOpen((o) => !o)}
           className="w-full flex items-center justify-between px-5 py-4"
         >
@@ -329,6 +486,7 @@ export default function WeightLogPage() {
               Mark as Cycle Day 1
             </span>
             <button
+              type="button"
               onClick={() => setIsCycleDay1((v) => !v)}
               style={
                 isCycleDay1
@@ -373,25 +531,117 @@ export default function WeightLogPage() {
       {/* Error */}
       {error && (
         <p
-          style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-card)' }}
+          style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
           className="text-sm rounded-xl px-4 py-3 mb-4"
         >
           {error}
         </p>
       )}
 
+      {/* Saved notice */}
+      {savedNotice && (
+        <p
+          style={{ color: 'var(--accent)', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+          className="text-sm rounded-xl px-4 py-3 mb-4 font-medium"
+        >
+          {savedNotice}
+        </p>
+      )}
+
       {/* Submit */}
-      <button
-        onClick={handleSubmit}
-        disabled={isSubmitting || !weightValid}
-        style={{
-          backgroundColor: 'var(--accent)',
-          opacity: isSubmitting || !weightValid ? 0.5 : 1,
-        }}
-        className="w-full rounded-xl py-4 text-sm font-semibold text-white transition-opacity"
-      >
-        {isSubmitting ? 'Saving…' : 'Log Weight'}
-      </button>
+      <div className={editingLogId ? 'grid grid-cols-2 gap-3 mb-8' : 'mb-8'}>
+        {editingLogId && (
+          <button
+            type="button"
+            onClick={() => {
+              resetForm()
+              setSelectedDate(todayDateString())
+            }}
+            style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
+            className="w-full rounded-xl py-4 text-sm font-semibold"
+          >
+            Cancel Edit
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={handleSubmit}
+          disabled={isSubmitting || !weightValid}
+          style={{
+            backgroundColor: 'var(--accent)',
+            opacity: isSubmitting || !weightValid ? 0.5 : 1,
+          }}
+          className="w-full rounded-xl py-4 text-sm font-semibold text-white transition-opacity"
+        >
+          {isSubmitting ? 'Saving…' : editingLogId ? 'Update Weight' : 'Log Weight'}
+        </button>
+      </div>
+
+      {/* Recent Weight Entries */}
+      <section>
+        <h2
+          style={{ color: 'var(--text-muted)' }}
+          className="text-xs font-semibold uppercase tracking-widest mb-3"
+        >
+          Recent Weight Entries
+        </h2>
+
+        {trendLoading ? (
+          <p style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse">
+            Loading entries…
+          </p>
+        ) : recentLogs.length === 0 ? (
+          <div
+            style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
+            className="rounded-2xl p-5 text-sm text-center"
+          >
+            No weight entries yet
+          </div>
+        ) : (
+          <div
+            style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+            className="rounded-xl overflow-hidden"
+          >
+            {recentLogs.map((log, idx) => (
+              <div
+                key={log.id}
+                style={idx < recentLogs.length - 1 ? { borderBottom: '1px solid var(--border)' } : undefined}
+                className="flex items-center justify-between px-4 py-3 gap-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <p style={{ color: 'var(--text-primary)' }} className="text-sm font-semibold tabular-nums">
+                    {log.weight_kg} kg
+                  </p>
+                  <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
+                    {formatLocalWeightDate(log.date)}
+                    {typeof log.trend_weight_kg === 'number' ? ` · trend ${log.trend_weight_kg} kg` : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleEditLog(log)}
+                    style={{ color: 'var(--accent)', border: '1px solid var(--border)' }}
+                    className="rounded-lg px-3 py-1.5 text-xs font-medium active:opacity-70"
+                    aria-label={`Edit weight entry for ${log.date.slice(0, 10)}`}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteLog(log.id)}
+                    style={{ color: 'var(--text-muted)', border: '1px solid var(--border)' }}
+                    className="rounded-lg px-3 py-1.5 text-xs font-medium active:opacity-70"
+                    aria-label={`Delete weight entry for ${log.date.slice(0, 10)}`}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </main>
   )
 }

@@ -31,6 +31,15 @@ export interface UserProfile extends RecordModel {
   cycle_tracking_enabled?: boolean
   cycle_day1_date?: string
   show_in_partner_dashboard?: boolean
+  cardio_target_minutes?: number
+  cardio_default_speed_kph?: number
+  cardio_default_incline_pct?: 0 | 5 | 10
+}
+
+export interface CardioTargetSettings {
+  cardio_target_minutes: number
+  cardio_default_speed_kph: number
+  cardio_default_incline_pct: 0 | 5 | 10
 }
 
 export interface Phase extends RecordModel {
@@ -53,6 +62,9 @@ export interface Phase extends RecordModel {
   start_bf_pct?: number
   start_waist_cm?: number
   start_muscle_kg?: number
+  cardio_target_minutes?: number
+  cardio_default_speed_kph?: number
+  cardio_default_incline_pct?: number
   notes?: string
 }
 
@@ -105,6 +117,9 @@ export interface PhaseInput {
   start_waist_cm?: number | null
   start_muscle_kg?: number | null
   notes?: string | null
+  cardio_target_minutes?: number
+  cardio_default_speed_kph?: number
+  cardio_default_incline_pct?: 0 | 5 | 10
 }
 
 export interface MealLogInput {
@@ -232,6 +247,18 @@ export function formatPhasePayload(input: PhaseInput): Record<string, unknown> {
     payload.notes = input.notes.trim()
   }
 
+  if (typeof input.cardio_target_minutes === 'number' && !isNaN(input.cardio_target_minutes)) {
+    payload.cardio_target_minutes = input.cardio_target_minutes
+  }
+
+  if (typeof input.cardio_default_speed_kph === 'number' && !isNaN(input.cardio_default_speed_kph)) {
+    payload.cardio_default_speed_kph = input.cardio_default_speed_kph
+  }
+
+  if (typeof input.cardio_default_incline_pct === 'number' && [0, 5, 10].includes(input.cardio_default_incline_pct)) {
+    payload.cardio_default_incline_pct = input.cardio_default_incline_pct
+  }
+
   return payload
 }
 
@@ -333,4 +360,15 @@ export interface TrainingDay extends RecordModel {
   date: string
   is_training: boolean
   session_label?: string
+}
+
+export interface CardioLog extends RecordModel {
+  user: string
+  phase?: string
+  date: string
+  speed_kph: number
+  incline_pct: number
+  duration_minutes: number
+  calories?: number
+  notes?: string
 }

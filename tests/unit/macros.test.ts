@@ -160,6 +160,14 @@ describe("scaleMacros", () => {
     const result = scaleMacros({ calories: 100, protein_g: 20, carbs_g: 0 }, 50);
     expect(result.carbs_g).toBe(0);
   });
+
+  it("scales decimal gram amounts accurately (44.2g)", () => {
+    const result = scaleMacros({ calories: 200, protein_g: 25, carbs_g: 10, fat_g: 5 }, 44.2);
+    expect(result.calories).toBe(88.4);
+    expect(result.protein_g).toBe(11.1);
+    expect(result.carbs_g).toBe(4.4);
+    expect(result.fat_g).toBe(2.2);
+  });
 });
 
 // ---------------------------------------------------------------------------

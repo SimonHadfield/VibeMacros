@@ -7,8 +7,9 @@ import { useAuth } from '@/hooks/useAuth'
 import { usePhase } from '@/hooks/usePhase'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
 import { MacroCard } from '@/components/macro-card'
-import { pb, localStore } from '@/lib/pocketbase'
-import type { MealLog, Phase } from '@/lib/pocketbase'
+import { pb, localStore, fetchMealsWithCache } from '@/lib/pocketbase'
+import type { CardioLog, CardioTargetSettings, MealLog, Phase } from '@/lib/pocketbase'
+import { getCardioProgress, resolveCardioTarget } from '@/lib/cardio'
 import { calcMacroProgress, scaleMacros, selectDayTargets } from '@/lib/macros'
 import type { MacroTargets, MacroTotals, PhaseTargets } from '@/lib/macros'
 
@@ -67,6 +68,26 @@ function formatDisplayDate(dateStr: string): string {
   })
 }
 
+function formatTrendWeightSubtitle(dateStr?: string): string {
+  const datePart = (dateStr ?? '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+    return 'Trend weight'
+  }
+  const now = new Date()
+  if (datePart === formatDate(now)) return 'Trend weight (today)'
+
+  const yesterday = new Date(now)
+  yesterday.setDate(yesterday.getDate() - 1)
+  if (datePart === formatDate(yesterday)) return 'Trend weight (yesterday)'
+
+  const [y, m, d] = datePart.split('-').map(Number)
+  const localDate = new Date(y, m - 1, d)
+  if (isNaN(localDate.getTime())) return `Trend weight (${datePart})`
+
+  const label = localDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  return `Trend weight (last logged ${label})`
+}
+
 const MEAL_SLOT_LABELS: Record<MealLog['meal_slot'], string> = {
   breakfast:    'Breakfast',
   lunch:        'Lunch',
@@ -114,6 +135,12 @@ export default function DashboardPage() {
   const { latestTrend, isLoading: trendLoading }                                  = useWeightTrend()
 
   const [mealLogs,        setMealLogs]        = useState<MealLog[]>([])
+  const [usingCachedMeals, setUsingCachedMeals] = useState(false)
+  const [cardioLogs,      setCardioLogs]      = useState<CardioLog[]>([])
+  const [cardioSettings,  setCardioSettings]  = useState<CardioTargetSettings | null>(null)
+  const [cardioListOpen,  setCardioListOpen]  = useState(false)
+  const [editingCardioTarget, setEditingCardioTarget] = useState(false)
+  const [cardioTargetInput, setCardioTargetInput] = useState('')
   const [logsLoading,     setLogsLoading]     = useState(true)
   const [openMenuId,      setOpenMenuId]      = useState<string | null>(null)
   const [editingLog,      setEditingLog]      = useState<{
@@ -141,13 +168,14 @@ export default function DashboardPage() {
       const allGuestLogs = localStore.getMealLogs()
       const dayLogs = allGuestLogs.filter((l) => l.date.slice(0, 10) === selectedDate.slice(0, 10))
       setMealLogs(dayLogs)
+      setUsingCachedMeals(false)
       setLogsLoading(false)
       return
     }
 
     const { start, end } = dateRange(selectedDate)
-    pb.collection('meal_logs')
-      .getList(1, 200, {
+    fetchMealsWithCache(selectedDate, user.id, async () => {
+      const result = await pb.collection('meal_logs').getList(1, 200, {
         filter: pb.filter('user = {:userId} && date >= {:start} && date <= {:end}', {
           userId: user.id,
           start,
@@ -156,8 +184,12 @@ export default function DashboardPage() {
         sort:   'meal_slot,-id',
         expand: 'food_item',
       })
-      .then((result) => setMealLogs(result.items as MealLog[]))
-      .catch(() => setMealLogs([]))
+      return result.items as MealLog[]
+    })
+      .then(({ meals, fromCache }) => {
+        setMealLogs(meals)
+        setUsingCachedMeals(fromCache)
+      })
       .finally(() => setLogsLoading(false))
   }, [user, selectedDate])
 
@@ -167,11 +199,24 @@ export default function DashboardPage() {
     refetchLogs()
   }, [user, refetchLogs])
 
+  // Load cardio logs & standalone cardio settings for selected date and refresh on tab focus
+  useEffect(() => {
+    const loadCardio = () => {
+      setCardioLogs(localStore.getCardioLogsByDate(selectedDate))
+      setCardioSettings(localStore.getCardioSettings())
+    }
+    loadCardio()
+    window.addEventListener('focus', loadCardio)
+    return () => window.removeEventListener('focus', loadCardio)
+  }, [selectedDate, user])
+
   // Real-time subscription — re-fetch whenever any meal_log record changes
   useEffect(() => {
     if (!user || localStore.isGuestMode() || !pb.authStore.isValid) return
-    const unsub = pb.collection('meal_logs').subscribe('*', () => refetchLogs())
-    return () => { unsub.then((fn) => fn()) }
+    const unsub = pb.collection('meal_logs').subscribe('*', () => refetchLogs()).catch(() => undefined)
+    return () => {
+      unsub.then((fn) => { if (fn) fn() }).catch(() => undefined)
+    }
   }, [user, refetchLogs])
 
   // ---------------------------------------------------------------------------
@@ -195,6 +240,7 @@ export default function DashboardPage() {
 
     try {
       await pb.collection('meal_logs').delete(id)
+      localStore.deleteCachedMeal(id, selectedDate, user?.id)
     } catch {
       // Server delete failed — revert by re-fetching
       refetchLogs()
@@ -224,9 +270,13 @@ export default function DashboardPage() {
         refetchLogs()
         return
       }
-      await pb.collection('meal_logs').update(editingLog.id, {
+      const updated = await pb.collection('meal_logs').update(editingLog.id, {
         meal_slot: editingLog.slot,
       })
+      localStore.upsertCachedMeal(
+        { ...log, ...(updated as MealLog), meal_slot: editingLog.slot, expand: log.expand },
+        user?.id
+      )
       setEditingLog(null)
       setOpenMenuId(null)
       refetchLogs()
@@ -262,14 +312,19 @@ export default function DashboardPage() {
       return
     }
 
-    await pb.collection('meal_logs').update(editingLog.id, {
+    const updatedFields = {
       amount_g:  amountG,
       meal_slot: editingLog.slot,
       calories:  Math.round(scaled.calories),
       protein_g: Math.round(scaled.protein_g * 10) / 10,
       carbs_g:   Math.round(scaled.carbs_g   * 10) / 10,
       fat_g:     Math.round(scaled.fat_g     * 10) / 10,
-    })
+    }
+    const updated = await pb.collection('meal_logs').update(editingLog.id, updatedFields)
+    localStore.upsertCachedMeal(
+      { ...log, ...(updated as MealLog), ...updatedFields, expand: log.expand },
+      user?.id
+    )
     setEditingLog(null)
     setOpenMenuId(null)
     refetchLogs()
@@ -278,6 +333,23 @@ export default function DashboardPage() {
   // ---------------------------------------------------------------------------
   // Derived
   // ---------------------------------------------------------------------------
+
+  const resolvedCardio = resolveCardioTarget(activePhase, cardioSettings)
+  const cardioTarget = resolvedCardio.cardio_target_minutes
+  const cardioProgress = getCardioProgress(cardioLogs, cardioTarget)
+
+  function handleSaveQuickCardioTarget() {
+    const parsed = parseInt(cardioTargetInput, 10)
+    const minutes = isNaN(parsed) || parsed < 0 ? 0 : parsed
+    const saved = localStore.saveCardioSettings({ cardio_target_minutes: minutes })
+    setCardioSettings(saved)
+    setEditingCardioTarget(false)
+  }
+
+  function handleDeleteCardioLog(id: string) {
+    localStore.deleteCardioLog(id)
+    setCardioLogs(localStore.getCardioLogsByDate(selectedDate))
+  }
 
   const macroProgress = (() => {
     if (!activePhase) return null
@@ -417,7 +489,11 @@ export default function DashboardPage() {
           style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
           className="rounded-2xl p-5 mb-4 text-sm text-center"
         >
-          No active phase — set one up in Settings to see macro targets.
+          No active phase — you can still log meals, weight, and cardio. Set up a{' '}
+          <Link href="/phase" style={{ color: 'var(--accent)' }} className="underline decoration-dotted">
+            Phase
+          </Link>{' '}
+          anytime for daily macro targets.
         </div>
       )}
 
@@ -437,7 +513,7 @@ export default function DashboardPage() {
                 {latestTrend.trend_weight_kg} kg
               </p>
               <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
-                Trend weight (yesterday)
+                {formatTrendWeightSubtitle(latestTrend.date)}
                 {latestTrend.delta_from_previous !== null && (
                   <span className="ml-2">
                     {latestTrend.delta_from_previous >= 0 ? '▲' : '▼'}{' '}
@@ -454,6 +530,179 @@ export default function DashboardPage() {
         <Link href="/log/weight" style={{ color: 'var(--accent)' }} className="text-sm font-medium shrink-0 ml-4">
           Log today →
         </Link>
+      </div>
+
+      {/* ── CARDIO PROGRESS ── */}
+      <div
+        style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
+        className="rounded-2xl px-4 py-3.5 mb-4"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p style={{ color: 'var(--text-muted)' }} className="text-xs font-medium">
+              Cardio
+            </p>
+            {cardioTarget > 0 ? (
+              <div className="flex items-baseline gap-2 mt-0.5 flex-wrap">
+                <p style={{ color: 'var(--text-primary)' }} className="text-base font-bold tabular-nums">
+                  {cardioProgress.achieved_minutes} / {cardioTarget} min
+                </p>
+                <span style={{ color: 'var(--accent)' }} className="text-xs font-semibold tabular-nums">
+                  {cardioProgress.pct}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCardioTargetInput(String(cardioTarget))
+                    setEditingCardioTarget((open) => !open)
+                  }}
+                  style={{ color: 'var(--text-muted)' }}
+                  className="text-[11px] underline decoration-dotted"
+                >
+                  Edit target
+                </button>
+              </div>
+            ) : (
+              <div className="mt-0.5">
+                <p style={{ color: 'var(--text-primary)' }} className="text-base font-bold tabular-nums">
+                  {cardioProgress.achieved_minutes} min
+                </p>
+                <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
+                  Set a target in{' '}
+                  <Link href="/settings" style={{ color: 'var(--accent)' }} className="underline decoration-dotted">
+                    Settings
+                  </Link>
+                  {' · '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCardioTargetInput('')
+                      setEditingCardioTarget((open) => !open)
+                    }}
+                    style={{ color: 'var(--accent)' }}
+                    className="underline decoration-dotted"
+                  >
+                    Quick set
+                  </button>
+                </p>
+              </div>
+            )}
+          </div>
+          <Link
+            href={`/log/cardio?date=${selectedDate}`}
+            style={{ color: 'var(--accent)' }}
+            className="text-sm font-medium shrink-0"
+          >
+            + Log cardio →
+          </Link>
+        </div>
+
+        {editingCardioTarget && (
+          <div
+            style={{ borderTop: '1px solid var(--border)' }}
+            className="flex items-center gap-2 mt-3 pt-3"
+          >
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              value={cardioTargetInput}
+              onChange={(e) => setCardioTargetInput(e.target.value)}
+              placeholder="Minutes / day"
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+              className="flex-1 min-w-0 rounded-lg px-3 py-1.5 text-sm outline-none tabular-nums"
+            />
+            <button
+              type="button"
+              onClick={handleSaveQuickCardioTarget}
+              style={{ backgroundColor: 'var(--accent)' }}
+              className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white shrink-0"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingCardioTarget(false)}
+              style={{ color: 'var(--text-muted)' }}
+              className="rounded-lg px-2 py-1.5 text-xs shrink-0"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {cardioTarget > 0 && (
+          <div
+            style={{ backgroundColor: 'var(--bg-secondary)' }}
+            className="h-1.5 rounded-full w-full overflow-hidden mt-2.5"
+          >
+            <div
+              style={{
+                backgroundColor: 'var(--accent)',
+                width: `${Math.min(cardioProgress.pct, 100)}%`,
+                transition: 'width 0.3s ease',
+              }}
+              className="h-full rounded-full"
+            />
+          </div>
+        )}
+
+        {cardioLogs.length > 0 && (
+          <div className="mt-2.5">
+            <button
+              type="button"
+              onClick={() => setCardioListOpen((open) => !open)}
+              style={{ color: 'var(--text-muted)' }}
+              className="text-xs font-medium"
+            >
+              {cardioListOpen ? '▾' : '▸'} Sessions ({cardioLogs.length})
+            </button>
+
+            {cardioListOpen && (
+              <div
+                style={{ borderTop: '1px solid var(--border)' }}
+                className="mt-2 pt-2 flex flex-col gap-2"
+              >
+                {cardioLogs.map((log) => (
+                  <div key={log.id} className="flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <p style={{ color: 'var(--text-primary)' }} className="font-medium tabular-nums">
+                        {log.duration_minutes} min · {log.speed_kph} km/h · {log.incline_pct}%
+                        {log.calories != null ? ` · ${log.calories} kcal` : ''}
+                      </p>
+                      {log.notes && (
+                        <p style={{ color: 'var(--text-muted)' }} className="truncate">
+                          {log.notes}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Link
+                        href={`/log/cardio?date=${selectedDate}&edit=${log.id}`}
+                        style={{ color: 'var(--accent)' }}
+                        className="font-medium"
+                      >
+                        Edit
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCardioLog(log.id)}
+                        style={{ color: 'var(--text-muted)' }}
+                        className="font-medium"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ── ACTION BUTTONS ── */}
@@ -485,12 +734,26 @@ export default function DashboardPage() {
 
       {/* ── MEALS ── */}
       <section>
-        <h2
-          style={{ color: 'var(--text-muted)' }}
-          className="text-xs font-semibold uppercase tracking-widest mb-3"
-        >
-          {isToday ? "Today's Meals" : `Meals for ${formatDisplayDate(selectedDate)}`}
-        </h2>
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <h2
+            style={{ color: 'var(--text-muted)' }}
+            className="text-xs font-semibold uppercase tracking-widest"
+          >
+            {isToday ? "Today's Meals" : `Meals for ${formatDisplayDate(selectedDate)}`}
+          </h2>
+          {usingCachedMeals && (
+            <span
+              style={{
+                color: 'var(--text-muted)',
+                backgroundColor: 'var(--bg-card)',
+                border: '1px solid var(--border)',
+              }}
+              className="text-[11px] rounded-full px-2.5 py-0.5 shrink-0"
+            >
+              Offline · showing cached meals
+            </span>
+          )}
+        </div>
 
         {logsLoading ? (
           <p style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse">
@@ -541,6 +804,8 @@ export default function DashboardPage() {
                             <input
                               type="number"
                               inputMode="decimal"
+                              step="0.1"
+                              min="0"
                               value={editingLog!.amountG}
                               disabled={!log.food_item}
                               onChange={(e) =>

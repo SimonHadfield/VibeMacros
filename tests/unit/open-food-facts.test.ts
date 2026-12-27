@@ -12,6 +12,12 @@ import {
   clampMacro,
   extractMacroValue,
   extractEnergyKcal,
+  OFF_CACHE_STORAGE_KEY,
+  cacheBarcodeProduct,
+  getCachedBarcodeProduct,
+  getCachedSearchResults,
+  getRecentCachedOffFoods,
+  clearOffCache,
 } from '../../frontend/src/lib/open-food-facts'
 
 describe('Open Food Facts: Nutrient parser', () => {
@@ -59,6 +65,13 @@ describe('Open Food Facts: Serving size parser', () => {
     const res = parseServingGrams(undefined, undefined)
     expect(res.grams).toBe(100)
     expect(res.label).toBeUndefined()
+  })
+
+  it('preserves decimal serving sizes without rounding to integers', () => {
+    expect(parseServingGrams(44.2, '44.2g').grams).toBe(44.2)
+    expect(parseServingGrams(undefined, '1 bar (44.2 g)').grams).toBe(44.2)
+    expect(parseServingGrams(undefined, '44,2g').grams).toBe(44.2)
+    expect(parseServingGrams(100, '100g').grams).toBe(100)
   })
 })
 
@@ -290,6 +303,13 @@ describe('Open Food Facts: Energy fallback hierarchy', () => {
     expect(extractEnergyKcal(nutriments2, 20)).toBeCloseTo(200, 1)
   })
 
+  it('Priority 4: respects energy_unit / energy-unit for bare energy fields', () => {
+    expect(extractEnergyKcal({ energy_100g: 250, energy_unit: 'kcal' }, 20)).toBe(250)
+    expect(extractEnergyKcal({ energy: 180, 'energy-unit': 'kcal' }, 20)).toBe(180)
+    expect(extractEnergyKcal({ energy_100g: 418.4, energy_unit: 'kJ' }, 20)).toBeCloseTo(100, 1)
+    expect(extractEnergyKcal({ energy_100g: 418.4 }, 20)).toBeCloseTo(100, 1)
+  })
+
   it('Priority 5: derives from per-serving energy-kcal_prepared_serving and serving_quantity', () => {
     const nutriments = {
       'energy-kcal_prepared_serving': 60,
@@ -506,6 +526,152 @@ describe('Open Food Facts: searchOpenFoodFacts', () => {
     expect(res).toHaveLength(1)
     expect(res[0].name).toBe('Cheddar Cheese')
     expect(res[0].brand).toBe('Cathedral City')
+  })
+})
+
+describe('Open Food Facts: Persistent localStorage cache', () => {
+  let mockStorage: Record<string, string> = {}
+  const origWindow = (global as any).window
+  const origLocalStorage = (global as any).localStorage
+
+  beforeEach(() => {
+    mockStorage = {}
+    const localStorageMock = {
+      getItem: (key: string) => (key in mockStorage ? mockStorage[key] : null),
+      setItem: (key: string, value: string) => { mockStorage[key] = String(value) },
+      removeItem: (key: string) => { delete mockStorage[key] },
+      clear: () => { mockStorage = {} },
+    }
+    ;(global as any).localStorage = localStorageMock
+    ;(global as any).window = { localStorage: localStorageMock }
+  })
+
+  afterEach(() => {
+    if (origWindow === undefined) {
+      delete (global as any).window
+    } else {
+      ;(global as any).window = origWindow
+    }
+    if (origLocalStorage === undefined) {
+      delete (global as any).localStorage
+    } else {
+      ;(global as any).localStorage = origLocalStorage
+    }
+  })
+
+  it('returns cached barcode product immediately with zero network calls', async () => {
+    cacheBarcodeProduct('5000159461122', {
+      name: 'Snickers Bar',
+      brand: 'Mars',
+      calories_per_100g: 488,
+      protein_per_100g: 8.6,
+      carbs_per_100g: 60.5,
+      fat_per_100g: 22.8,
+      source: 'open_food_facts',
+    })
+
+    const mockFetch = jest.fn()
+    const result = await fetchProductByBarcode(' 5000159461122 ', mockFetch as unknown as typeof fetch)
+    expect(result).not.toBeNull()
+    expect(result?.name).toBe('Snickers Bar')
+    expect(result?.barcode).toBe('5000159461122')
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('fetches on cache miss, stores status === 1 product, and avoids re-fetching next time', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: jest.fn().mockResolvedValue({
+        status: 1,
+        product: {
+          product_name: 'Fage Total 0%',
+          brands: 'Fage',
+          nutriments: {
+            'energy-kcal_100g': 54,
+            proteins_100g: 10.3,
+            carbohydrates_100g: 3.0,
+            fat_100g: 0.0,
+          },
+        },
+      }),
+    })
+
+    const first = await fetchProductByBarcode('5201054016278', mockFetch as unknown as typeof fetch)
+    expect(first?.name).toBe('Fage Total 0%')
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockStorage[OFF_CACHE_STORAGE_KEY]).toBeDefined()
+    expect(getCachedBarcodeProduct('5201054016278')?.name).toBe('Fage Total 0%')
+    expect(getRecentCachedOffFoods(5)).toHaveLength(1)
+
+    const second = await fetchProductByBarcode('5201054016278', mockFetch as unknown as typeof fetch)
+    expect(second?.name).toBe('Fage Total 0%')
+    expect(mockFetch).toHaveBeenCalledTimes(1) // still 1 — zero extra network call
+  })
+
+  it('does not cache status === 0, HTTP 429 rate limits, or network errors', async () => {
+    // 1. status === 0 (confirmed not found, should not retry mirror 2 or cache)
+    const notFoundFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: jest.fn().mockResolvedValue({ status: 0, status_verbose: 'product not found' }),
+    })
+    expect(await fetchProductByBarcode('1111111111111', notFoundFetch as unknown as typeof fetch)).toBeNull()
+    expect(notFoundFetch).toHaveBeenCalledTimes(1)
+    expect(getCachedBarcodeProduct('1111111111111')).toBeNull()
+
+    // 2. HTTP 429 (stops immediately without hitting mirror 2 or caching)
+    const rateLimitFetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: jest.fn(),
+    })
+    expect(await fetchProductByBarcode('2222222222222', rateLimitFetch as unknown as typeof fetch)).toBeNull()
+    expect(rateLimitFetch).toHaveBeenCalledTimes(1)
+    expect(getCachedBarcodeProduct('2222222222222')).toBeNull()
+
+    // 3. Network error (never cached)
+    const netErrorFetch = jest.fn().mockRejectedValue(new Error('Network down'))
+    expect(await fetchProductByBarcode('3333333333333', netErrorFetch as unknown as typeof fetch)).toBeNull()
+    expect(getCachedBarcodeProduct('3333333333333')).toBeNull()
+  })
+
+  it('caches successful search results and avoids repeat calls, but never caches 429', async () => {
+    const okFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: jest.fn().mockResolvedValue({
+        products: [
+          {
+            product_name: 'Whole Milk',
+            brands: 'Arla',
+            nutriments: { 'energy-kcal_100g': 64, proteins_100g: 3.3, carbohydrates_100g: 4.7, fat_100g: 3.6 },
+          },
+        ],
+      }),
+    })
+
+    const first = await searchOpenFoodFacts('Whole Milk', 10, 'UK', okFetch as unknown as typeof fetch)
+    expect(first).toHaveLength(1)
+    expect(okFetch).toHaveBeenCalledTimes(1)
+    expect(getCachedSearchResults('whole milk', 'uk')).toHaveLength(1)
+
+    const second = await searchOpenFoodFacts('  whole   milk ', 10, 'UK', okFetch as unknown as typeof fetch)
+    expect(second).toHaveLength(1)
+    expect(okFetch).toHaveBeenCalledTimes(1) // cache hit — zero extra network call
+
+    const rateLimitFetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: jest.fn(),
+    })
+    const limited = await searchOpenFoodFacts('sourdough', 10, 'UK', rateLimitFetch as unknown as typeof fetch)
+    expect(limited).toEqual([])
+    expect(rateLimitFetch).toHaveBeenCalledTimes(1)
+    expect(getCachedSearchResults('sourdough', 'UK')).toBeNull()
+
+    clearOffCache()
+    expect(getCachedSearchResults('whole milk', 'uk')).toBeNull()
   })
 })
 

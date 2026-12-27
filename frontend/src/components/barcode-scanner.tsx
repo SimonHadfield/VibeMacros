@@ -9,30 +9,109 @@ interface BarcodeScannerProps {
   isLookingUp?: boolean
 }
 
+const TRANSPARENT_POSTER =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+
 export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: BarcodeScannerProps) {
   const [cameraError, setCameraError] = useState<string | null>(null)
   const [manualCode, setManualCode] = useState('')
   const [isStarting, setIsStarting] = useState(true)
   const [hasTorch, setHasTorch] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
+  const [focusRing, setFocusRing] = useState<{ xPct: number; yPct: number; key: number } | null>(null)
 
   const scannerRef = useRef<Html5Qrcode | null>(null)
+  const activeStreamRef = useRef<MediaStream | null>(null)
+  const activeTrackRef = useRef<MediaStreamTrack | null>(null)
+  const focusRingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scannedProcessedRef = useRef(false)
   const containerId = 'vibe-barcode-scanner-view'
 
-  const stopScanner = useCallback(async () => {
-    if (scannerRef.current) {
-      try {
-        if (scannerRef.current.isScanning) {
-          await scannerRef.current.stop()
-        }
-        await scannerRef.current.clear()
-      } catch (err) {
-        // Ignore stop errors on unmount
-      }
-      scannerRef.current = null
+  const clearTimers = useCallback(() => {
+    if (focusRingTimerRef.current) {
+      clearTimeout(focusRingTimerRef.current)
+      focusRingTimerRef.current = null
+    }
+    if (refocusTimerRef.current) {
+      clearTimeout(refocusTimerRef.current)
+      refocusTimerRef.current = null
     }
   }, [])
+
+  const stopAllVideoTracks = useCallback(() => {
+    // Stop tracks captured in ref
+    if (activeStreamRef.current) {
+      try {
+        activeStreamRef.current.getTracks().forEach((track) => {
+          try {
+            track.stop()
+          } catch {
+            // ignore
+          }
+        })
+      } catch {
+        // ignore
+      }
+      activeStreamRef.current = null
+    }
+    activeTrackRef.current = null
+
+    // Also stop any <video> elements left inside the container (prevents Android WebView locks)
+    if (typeof document !== 'undefined') {
+      const container = document.getElementById(containerId)
+      if (container) {
+        const videos = container.querySelectorAll('video')
+        videos.forEach((video) => {
+          const stream = video.srcObject as MediaStream | null
+          if (stream && typeof stream.getTracks === 'function') {
+            stream.getTracks().forEach((track) => {
+              try {
+                track.stop()
+              } catch {
+                // ignore
+              }
+            })
+          }
+          try {
+            video.pause()
+          } catch {
+            // ignore
+          }
+          video.srcObject = null
+        })
+      }
+    }
+  }, [])
+
+  const stopScanner = useCallback(async () => {
+    clearTimers()
+    if (scannerRef.current) {
+      const instance = scannerRef.current
+      scannerRef.current = null
+      try {
+        if (instance.isScanning) {
+          await instance.stop()
+        }
+      } catch {
+        // Ignore stop errors on unmount
+      }
+      try {
+        await instance.clear()
+      } catch {
+        // Ignore clear errors on unmount
+      }
+    }
+    stopAllVideoTracks()
+    setHasTorch(false)
+    setTorchOn(false)
+  }, [clearTimers, stopAllVideoTracks])
+
+  const handleClose = useCallback(async () => {
+    await stopScanner()
+    onClose()
+  }, [stopScanner, onClose])
 
   const handleDetected = useCallback(
     async (decodedText: string) => {
@@ -54,10 +133,29 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
     [onScan, stopScanner]
   )
 
+  const applyContinuousAutofocus = useCallback(async (track: MediaStreamTrack | null) => {
+    if (!track) return
+    try {
+      const caps = typeof track.getCapabilities === 'function' ? (track.getCapabilities() as any) : null
+      if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+        await track.applyConstraints({
+          advanced: [{ focusMode: 'continuous' } as any],
+        })
+      }
+    } catch {
+      // Device/WebView does not support continuous focus constraints
+    }
+  }, [])
+
   useEffect(() => {
     let mounted = true
+    scannedProcessedRef.current = false
 
     async function initScanner() {
+      // Ensure any stale camera lock is fully released before starting a new stream
+      await stopScanner()
+      if (!mounted) return
+
       try {
         setIsStarting(true)
         setCameraError(null)
@@ -89,9 +187,14 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
             }
           },
           aspectRatio: 1.0,
+          videoConstraints: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
         }
 
-        // Prefer back camera (environment)
+        // First argument must stay a 1-key facingMode object for html5-qrcode
         await qrScanner.start(
           { facingMode: 'environment' },
           config,
@@ -103,19 +206,56 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
           }
         )
 
-        if (mounted) {
-          setIsStarting(false)
+        if (!mounted) {
+          await stopScanner()
+          return
+        }
+
+        // Ensure <video> plays inline immediately without Android WebView play-button overlay
+        const container = document.getElementById(containerId)
+        const video = container?.querySelector('video') as HTMLVideoElement | null
+        if (video) {
+          video.autoplay = true
+          video.playsInline = true
+          video.muted = true
+          video.setAttribute('autoplay', '')
+          video.setAttribute('playsinline', '')
+          video.setAttribute('muted', '')
+          video.setAttribute('poster', TRANSPARENT_POSTER)
+          video.controls = false
+
+          try {
+            await video.play()
+          } catch {
+            // Autoplay promise may reject if browser briefly transitions state
+          }
+
+          const stream = video.srcObject as MediaStream | null
+          const track = stream?.getVideoTracks?.()[0] ?? null
+          activeStreamRef.current = stream
+          activeTrackRef.current = track
+
+          await applyContinuousAutofocus(track)
+
           // Check torch capability
           try {
-            const capabilities = qrScanner.getRunningTrackCapabilities()
-            if (capabilities && 'torch' in capabilities) {
+            const caps =
+              track && typeof track.getCapabilities === 'function'
+                ? (track.getCapabilities() as any)
+                : null
+            if (caps && 'torch' in caps) {
               setHasTorch(true)
             }
           } catch {
             // Torch check not supported
           }
         }
+
+        if (mounted) {
+          setIsStarting(false)
+        }
       } catch (err) {
+        await stopScanner()
         if (!mounted) return
         setIsStarting(false)
         const errorMsg =
@@ -127,12 +267,16 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
 
         if (errorMsg.includes('NotAllowedError') || errorMsg.includes('Permission')) {
           setCameraError(
-            'Camera access denied. Please grant camera permissions in your browser or enter the barcode numbers below.'
+            'Camera access denied. Grant camera permissions in app settings, tap Retry Camera, or enter the barcode numbers below.'
+          )
+        } else if (errorMsg.includes('NotReadableError')) {
+          setCameraError(
+            'Camera is currently busy or locked by another view. Close other camera apps and tap Retry Camera.'
           )
         } else if (errorMsg.includes('NotFoundError') || errorMsg.includes('DevicesNotFoundError')) {
           setCameraError('No camera found on this device. Please enter the barcode numbers below.')
         } else {
-          setCameraError('Camera unavailable. You can enter the barcode numbers manually below.')
+          setCameraError('Camera unavailable. Tap Retry Camera or enter the barcode numbers manually below.')
         }
       }
     }
@@ -143,7 +287,36 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
       mounted = false
       stopScanner()
     }
-  }, [handleDetected, stopScanner])
+  }, [retryCount, handleDetected, stopScanner, applyContinuousAutofocus])
+
+  const handleTapToFocus = async (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+
+    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
+
+    setFocusRing({ xPct: x * 100, yPct: y * 100, key: Date.now() })
+    if (focusRingTimerRef.current) clearTimeout(focusRingTimerRef.current)
+    focusRingTimerRef.current = setTimeout(() => setFocusRing(null), 700)
+
+    const track = activeTrackRef.current
+    if (!track) return
+
+    try {
+      await track.applyConstraints({
+        advanced: [{ focusMode: 'single-shot', pointsOfInterest: [{ x, y }] } as any],
+      })
+    } catch {
+      // Fallback when pointsOfInterest / single-shot is unsupported
+      await applyContinuousAutofocus(track)
+    }
+
+    if (refocusTimerRef.current) clearTimeout(refocusTimerRef.current)
+    refocusTimerRef.current = setTimeout(() => {
+      applyContinuousAutofocus(activeTrackRef.current)
+    }, 800)
+  }
 
   const toggleTorch = async () => {
     if (!scannerRef.current || !hasTorch) return
@@ -159,11 +332,11 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
     }
   }
 
-  const handleManualSubmit = (e: React.FormEvent) => {
+  const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const clean = manualCode.trim()
     if (/^\d{4,18}$/.test(clean)) {
-      stopScanner()
+      await stopScanner()
       onScan(clean)
     }
   }
@@ -174,10 +347,11 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
       <div className="flex items-center justify-between px-5 py-4 border-b border-neutral-800">
         <div>
           <h2 className="text-base font-bold text-white">Scan Barcode</h2>
-          <p className="text-xs text-neutral-400">Position barcode inside the frame</p>
+          <p className="text-xs text-neutral-400">Position barcode inside the frame · tap video to refocus</p>
         </div>
         <button
-          onClick={onClose}
+          type="button"
+          onClick={handleClose}
           className="p-2 text-neutral-400 hover:text-white rounded-full bg-neutral-900 transition-colors"
           aria-label="Close scanner"
         >
@@ -189,11 +363,26 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
 
       {/* Camera Viewfinder Area */}
       <div className="relative flex-1 flex flex-col items-center justify-center overflow-hidden p-4">
-        {/* html5-qrcode target container */}
+        {/* Tap-to-refocus wrapper around html5-qrcode container */}
         <div
-          id={containerId}
-          className="w-full max-w-sm aspect-square rounded-2xl overflow-hidden bg-neutral-900 border border-neutral-800"
-        />
+          onPointerDown={handleTapToFocus}
+          className="relative w-full max-w-sm aspect-square rounded-2xl overflow-hidden bg-neutral-900 border border-neutral-800 touch-manipulation"
+        >
+          <div id={containerId} className="w-full h-full" />
+
+          {/* Animated tap-to-focus ring */}
+          {focusRing && (
+            <div
+              key={focusRing.key}
+              style={{
+                left: `${focusRing.xPct}%`,
+                top: `${focusRing.yPct}%`,
+                borderColor: 'var(--accent)',
+              }}
+              className="pointer-events-none absolute w-14 h-14 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 animate-ping"
+            />
+          )}
+        </div>
 
         {/* Loading overlay */}
         {isStarting && !cameraError && (
@@ -220,6 +409,7 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
         {/* Flashlight toggle (if supported by device) */}
         {hasTorch && (
           <button
+            type="button"
             onClick={toggleTorch}
             className={`absolute top-6 right-6 px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-colors ${
               torchOn ? 'bg-amber-400 text-black' : 'bg-neutral-800/80 text-white'
@@ -229,11 +419,19 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
           </button>
         )}
 
-        {/* Error notice if camera fails */}
+        {/* Error notice + Retry button if camera fails */}
         {cameraError && (
           <div className="absolute inset-x-4 top-10 p-4 rounded-xl bg-neutral-900/95 border border-red-500/40 text-center">
             <p className="text-xs text-red-400 font-medium mb-1">Camera Notice</p>
-            <p className="text-xs text-neutral-300">{cameraError}</p>
+            <p className="text-xs text-neutral-300 mb-3">{cameraError}</p>
+            <button
+              type="button"
+              onClick={() => setRetryCount((c) => c + 1)}
+              style={{ backgroundColor: 'var(--accent)' }}
+              className="px-4 py-2 rounded-lg text-xs font-semibold text-white active:opacity-80"
+            >
+              Retry Camera
+            </button>
           </div>
         )}
       </div>
@@ -269,4 +467,3 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
     </div>
   )
 }
-
