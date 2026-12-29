@@ -2,7 +2,11 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
+/* ============================================================================
+   Theme 1: VibeMacros Classic (default — preserved untouched)
+   ============================================================================ */
+:root,
+:root[data-theme="default"] {
   --bg-primary: #0A0A0A;
   --bg-secondary: #111111;
   --bg-card: #1C1C1C;
@@ -11,6 +15,171 @@
   --border: #2A2A2A;
   /* --accent is injected per-user on login via lib/theme.ts */
   --accent: #3B82F6;
+
+  /* Overhaul theme tokens — default matches classic exactly */
+  --macro-protein: var(--accent);
+  --macro-calories: var(--accent);
+  --macro-carbs: var(--text-muted);
+  --macro-fat: var(--text-muted);
+  --card-radius: 1rem;
+  --btn-radius: 0.75rem;
+  --card-shadow: none;
+  --progress-height: 0.375rem;
+  --progress-radius: 9999px;
+  --nav-bg: var(--bg-secondary);
+  --nav-border: var(--border);
+  --heading-weight: 700;
+  --heading-tracking: -0.01em;
+}
+
+/* ============================================================================
+   Theme 2: Data-Driven Dark (macrofactor)
+   Deep obsidian surfaces, hairline borders, crisp tabular density
+   ============================================================================ */
+:root[data-theme="macrofactor"] {
+  --bg-primary: #07090D;
+  --bg-secondary: #0E1218;
+  --bg-card: #131820;
+  --text-primary: #F8FAFC;
+  --text-muted: #8B97A8;
+  --border: #222B38;
+  --macro-protein: #38BDF8;
+  --macro-calories: #2DD4BF;
+  --macro-carbs: #F59E0B;
+  --macro-fat: #A78BFA;
+  --card-radius: 0.625rem;
+  --btn-radius: 0.5rem;
+  --card-shadow: 0 0 0 1px rgba(56, 189, 248, 0.04);
+  --progress-height: 0.3125rem;
+  --progress-radius: 0.125rem;
+  --nav-bg: #0A0D12;
+  --nav-border: #1C2430;
+  --heading-weight: 600;
+  --heading-tracking: 0.01em;
+}
+
+/* ============================================================================
+   Theme 3: Clean Clinical / High-Clarity (cronometer)
+   Neutral light slate, crisp dark ink, emerald/orange/indigo macro hierarchy
+   ============================================================================ */
+:root[data-theme="cronometer"] {
+  --bg-primary: #F4F6F8;
+  --bg-secondary: #E9EEF3;
+  --bg-card: #FFFFFF;
+  --text-primary: #111827;
+  --text-muted: #526071;
+  --border: #D5DEE8;
+  --macro-protein: #059669;
+  --macro-calories: #EA580C;
+  --macro-carbs: #4F46E5;
+  --macro-fat: #D97706;
+  --card-radius: 0.875rem;
+  --btn-radius: 0.75rem;
+  --card-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --progress-height: 0.5rem;
+  --progress-radius: 9999px;
+  --nav-bg: #FFFFFF;
+  --nav-border: #D5DEE8;
+  --heading-weight: 700;
+  --heading-tracking: -0.015em;
+}
+
+/* ============================================================================
+   Theme 4: Modern Bold / Playful (bitebro)
+   Elevated soft-dark cards, pill accents, energetic rounded progress bars
+   ============================================================================ */
+:root[data-theme="bitebro"] {
+  --bg-primary: #12101B;
+  --bg-secondary: #1B1729;
+  --bg-card: #231E34;
+  --text-primary: #F8F7FC;
+  --text-muted: #AEA6C9;
+  --border: #383052;
+  --macro-protein: #FF6B9D;
+  --macro-calories: #FF9F43;
+  --macro-carbs: #54A0FF;
+  --macro-fat: #1DD1A1;
+  --card-radius: 1.5rem;
+  --btn-radius: 9999px;
+  --card-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 107, 157, 0.08);
+  --progress-height: 0.625rem;
+  --progress-radius: 9999px;
+  --nav-bg: #1B1729;
+  --nav-border: #383052;
+  --heading-weight: 800;
+  --heading-tracking: -0.025em;
+}
+
+/* ============================================================================
+   Theme-aware utility primitives
+   ============================================================================ */
+.vm-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+
+.vm-btn {
+  border-radius: var(--btn-radius);
+}
+
+.vm-heading {
+  font-weight: var(--heading-weight);
+  letter-spacing: var(--heading-tracking);
+}
+
+.vm-progress-track {
+  background-color: var(--bg-secondary);
+  height: var(--progress-height);
+  border-radius: var(--progress-radius);
+  overflow: hidden;
+  width: 100%;
+}
+
+.vm-progress-fill-protein {
+  background-color: var(--macro-protein);
+  border-radius: var(--progress-radius);
+  height: 100%;
+  transition: width 0.3s ease;
+}
+
+.vm-progress-fill-calories {
+  background-color: var(--macro-calories);
+  border-radius: var(--progress-radius);
+  height: 100%;
+  transition: width 0.3s ease;
+}
+
+.vm-nav {
+  background-color: var(--nav-bg);
+  border-top: 1px solid var(--nav-border);
+}
+
+:root[data-theme="macrofactor"] .vm-card-compact {
+  padding: 0.75rem 0.875rem;
+}
+
+:root[data-theme="cronometer"] .vm-card-compact {
+  padding: 1rem 1.125rem;
+}
+
+:root[data-theme="bitebro"] .vm-nav {
+  left: 0.75rem;
+  right: 0.75rem;
+  bottom: calc(0.625rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: 0 !important;
+  border: 1px solid var(--nav-border);
+  border-radius: 1.5rem;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+}
+
+main {
+  padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+:root[data-theme="bitebro"] main {
+  padding-bottom: calc(9.25rem + env(safe-area-inset-bottom, 0px));
 }
 
 /* Hide native Android WebView video play overlay / controls inside barcode scanner */

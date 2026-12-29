@@ -58,6 +58,10 @@ export default function RootLayout({
                   if (saved && themes[saved]) {
                     document.documentElement.style.setProperty('--accent', themes[saved]);
                   }
+                  var appThemes = ['default', 'macrofactor', 'cronometer', 'bitebro'];
+                  var savedAppTheme = localStorage.getItem('vibemacros_app_theme');
+                  var validAppTheme = (savedAppTheme && appThemes.indexOf(savedAppTheme) !== -1) ? savedAppTheme : 'default';
+                  document.documentElement.setAttribute('data-theme', validAppTheme);
                 } catch (e) {}
               })();
             `,

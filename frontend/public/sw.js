@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vibemacros-shell-v1'
+const CACHE_NAME = 'vibemacros-shell-v2'
 const SHELL_URLS = ['/', '/dashboard', '/login', '/manifest.json']
 
 self.addEventListener('install', (event) => {
@@ -20,8 +20,8 @@ self.addEventListener('activate', (event) => {
 })
 
 self.addEventListener('fetch', (event) => {
-  // Never cache PocketBase API calls — always hit the network
-  if (event.request.url.includes('/api/')) {
+  // Never cache PocketBase API calls or local Tesseract OCR worker/WASM/traineddata assets
+  if (event.request.url.includes('/api/') || event.request.url.includes('/tesseract/')) {
     return
   }
 

@@ -37,6 +37,7 @@ const KEYS = {
   GUEST_MEAL_LOGS: 'vibemacros_guest_meal_logs',
   GUEST_FOOD_ITEMS: 'vibemacros_guest_food_items',
   GUEST_CARDIO_LOGS: 'vibemacros_guest_cardio_logs',
+  GUEST_TRAINING_DAYS: 'vibemacros_guest_training_days',
 }
 
 // Standalone cardio target settings kept outside guest KEYS so clearGuestData()
@@ -47,6 +48,14 @@ export const CARDIO_SETTINGS_KEY = 'vibemacros_cardio_settings'
 // so clearGuestData() does not wipe signed-in users' cached meals).
 export const MEALS_CACHE_KEY = 'vibemacros_meals_cache'
 const MAX_CACHED_MEAL_DATES = 60
+
+// Persistent offline training-day cache for PocketBase users (kept outside
+// guest KEYS so clearGuestData() does not wipe signed-in users' cached state).
+export const TRAINING_DAYS_CACHE_KEY = 'vibemacros_training_days_cache'
+
+function trainingDayCacheKey(date: string, userId?: string): string {
+  return `${userId || 'default'}::${date.slice(0, 10)}`
+}
 
 interface CachedMealBucket {
   meals: MealLog[]
@@ -260,6 +269,36 @@ export const localStore = {
   clearMealsCache(): void {
     if (typeof window === 'undefined') return
     window.localStorage.removeItem(MEALS_CACHE_KEY)
+  },
+
+  // Guest Training Days
+  getGuestTrainingDay(date: string): boolean {
+    const map = getSafeStorage<Record<string, boolean>>(KEYS.GUEST_TRAINING_DAYS, {})
+    return Boolean(map[date.slice(0, 10)])
+  },
+
+  setGuestTrainingDay(date: string, isTraining: boolean): void {
+    const map = getSafeStorage<Record<string, boolean>>(KEYS.GUEST_TRAINING_DAYS, {})
+    map[date.slice(0, 10)] = Boolean(isTraining)
+    setSafeStorage(KEYS.GUEST_TRAINING_DAYS, map)
+  },
+
+  // Offline Training Days Cache (for PocketBase users)
+  getCachedTrainingDay(date: string, userId?: string): boolean | null {
+    const map = getSafeStorage<Record<string, boolean>>(TRAINING_DAYS_CACHE_KEY, {})
+    const val = map[trainingDayCacheKey(date, userId)]
+    return typeof val === 'boolean' ? val : null
+  },
+
+  setCachedTrainingDay(date: string, isTraining: boolean, userId?: string): void {
+    const map = getSafeStorage<Record<string, boolean>>(TRAINING_DAYS_CACHE_KEY, {})
+    map[trainingDayCacheKey(date, userId)] = Boolean(isTraining)
+    setSafeStorage(TRAINING_DAYS_CACHE_KEY, map)
+  },
+
+  clearTrainingDaysCache(): void {
+    if (typeof window === 'undefined') return
+    window.localStorage.removeItem(TRAINING_DAYS_CACHE_KEY)
   },
 
   // Cardio Logs

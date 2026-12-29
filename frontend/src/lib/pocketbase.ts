@@ -1,5 +1,6 @@
 import PocketBase from 'pocketbase'
 import { localStore, GUEST_USER_ID, DEFAULT_GUEST_PROFILE } from './local-storage'
+import { patchZeroRequiredMacroFields } from './types'
 
 export const pb = new PocketBase(
   process.env.NEXT_PUBLIC_POCKETBASE_URL ?? 'http://localhost:8090'
@@ -57,6 +58,45 @@ export function buildFoodSearchFilter(query: string): string {
   const trimmed = query.trim()
   if (!trimmed) return ''
   return pb.filter('name ~ {:q} || brand ~ {:q}', { q: trimmed })
+}
+
+/**
+ * Creates a PocketBase record, retrying once with `0.001` only when the remote
+ * server rejects a legitimate `0` macro value due to `required: true`.
+ */
+export async function createRecordAllowingZeroMacros<T = Record<string, unknown>>(
+  collectionName: string,
+  payload: Record<string, unknown>
+): Promise<T> {
+  try {
+    return (await pb.collection(collectionName).create(payload)) as T
+  } catch (err) {
+    const patched = patchZeroRequiredMacroFields(payload, err)
+    if (patched) {
+      return (await pb.collection(collectionName).create(patched)) as T
+    }
+    throw err
+  }
+}
+
+/**
+ * Updates a PocketBase record, retrying once with `0.001` only when the remote
+ * server rejects a legitimate `0` macro value due to `required: true`.
+ */
+export async function updateRecordAllowingZeroMacros<T = Record<string, unknown>>(
+  collectionName: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<T> {
+  try {
+    return (await pb.collection(collectionName).update(id, payload)) as T
+  } catch (err) {
+    const patched = patchZeroRequiredMacroFields(payload, err)
+    if (patched) {
+      return (await pb.collection(collectionName).update(id, patched)) as T
+    }
+    throw err
+  }
 }
 
 // Re-export domain types, local storage, and payload formatting helpers

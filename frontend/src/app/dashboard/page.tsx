@@ -7,11 +7,19 @@ import { useAuth } from '@/hooks/useAuth'
 import { usePhase } from '@/hooks/usePhase'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
 import { MacroCard } from '@/components/macro-card'
-import { pb, localStore, fetchMealsWithCache } from '@/lib/pocketbase'
+import { EditTargetsModal } from '@/components/edit-targets-modal'
+import {
+  pb,
+  localStore,
+  fetchMealsWithCache,
+  createRecordAllowingZeroMacros,
+  updateRecordAllowingZeroMacros,
+} from '@/lib/pocketbase'
 import type { CardioLog, CardioTargetSettings, MealLog, Phase } from '@/lib/pocketbase'
 import { getCardioProgress, resolveCardioTarget } from '@/lib/cardio'
 import { calcMacroProgress, scaleMacros, selectDayTargets } from '@/lib/macros'
 import type { MacroTargets, MacroTotals, PhaseTargets } from '@/lib/macros'
+import { copyMealsBetweenDates, getPreviousDateString } from '@/lib/meal-copy'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -101,6 +109,10 @@ const MEAL_SLOT_ORDER: MealLog['meal_slot'][] = [
   'breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout',
 ]
 
+const CORE_MEAL_SLOTS: MealLog['meal_slot'][] = [
+  'breakfast', 'lunch', 'dinner', 'snack',
+]
+
 const PHASE_TYPE_COLOUR: Record<Phase['phase_type'], string> = {
   bulk:        '#3B82F6',
   cut:         '#F59E0B',
@@ -131,7 +143,17 @@ export default function DashboardPage() {
   const router = useRouter()
   const [selectedDate, setSelectedDate] = useState<string>(() => formatDate(new Date()))
   const { user, isLoading: authLoading }                                          = useAuth()
-  const { activePhase, isTrainingDay, toggleTrainingDay, isLoading: phaseLoading } = usePhase(selectedDate)
+  const {
+    activePhase,
+    standaloneTargets,
+    resolvedTargets,
+    isTrainingDay,
+    isTogglingTrainingDay,
+    trainingDayError,
+    toggleTrainingDay,
+    isLoading: phaseLoading,
+    refreshPhase,
+  } = usePhase(selectedDate)
   const { latestTrend, isLoading: trendLoading }                                  = useWeightTrend()
 
   const [mealLogs,        setMealLogs]        = useState<MealLog[]>([])
@@ -147,6 +169,11 @@ export default function DashboardPage() {
     id: string; amountG: string; slot: MealLog['meal_slot']
   } | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [copyStatusMsg,   setCopyStatusMsg]   = useState<string | null>(null)
+  const [isCopying,       setIsCopying]       = useState(false)
+  const [copyMenuSlot,    setCopyMenuSlot]    = useState<MealLog['meal_slot'] | null>(null)
+  const [copyTargetDate,  setCopyTargetDate]  = useState<string>(() => formatDate(new Date()))
+  const [targetsModalOpen, setTargetsModalOpen] = useState(false)
 
   const isToday = selectedDate === formatDate(new Date())
 
@@ -320,14 +347,165 @@ export default function DashboardPage() {
       carbs_g:   Math.round(scaled.carbs_g   * 10) / 10,
       fat_g:     Math.round(scaled.fat_g     * 10) / 10,
     }
-    const updated = await pb.collection('meal_logs').update(editingLog.id, updatedFields)
+    const updated = await updateRecordAllowingZeroMacros<MealLog>('meal_logs', editingLog.id, updatedFields)
     localStore.upsertCachedMeal(
-      { ...log, ...(updated as MealLog), ...updatedFields, expand: log.expand },
+      { ...log, ...updated, ...updatedFields, expand: log.expand },
       user?.id
     )
     setEditingLog(null)
     setOpenMenuId(null)
     refetchLogs()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Copy Yesterday / Copy Meal Slot handlers
+  // ---------------------------------------------------------------------------
+
+  async function handleCopyYesterdayDay() {
+    if (!user || isCopying) return
+    const prevDate = getPreviousDateString(selectedDate)
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    setIsCopying(true)
+    setCopyStatusMsg(null)
+    try {
+      const { start, end } = dateRange(prevDate)
+      const res = await copyMealsBetweenDates({
+        sourceDate: prevDate,
+        targetDate: selectedDate,
+        userId: user.id,
+        isGuest,
+        activePhaseId: activePhase?.id,
+        isTrainingDay,
+        fetchSourceMeals: isGuest
+          ? undefined
+          : async () => {
+              const r = await pb.collection('meal_logs').getList(1, 200, {
+                filter: pb.filter('user = {:userId} && date >= {:start} && date <= {:end}', {
+                  userId: user.id,
+                  start,
+                  end,
+                }),
+                sort: 'meal_slot,-id',
+                expand: 'food_item',
+              })
+              return r.items as MealLog[]
+            },
+        createRemoteMeal: isGuest
+          ? undefined
+          : async (payload) => createRecordAllowingZeroMacros<MealLog>('meal_logs', payload),
+      })
+
+      if (res.copiedCount === 0) {
+        setCopyStatusMsg('No meals logged yesterday')
+      } else {
+        setCopyStatusMsg(
+          `Copied ${res.copiedCount} ${res.copiedCount === 1 ? 'item' : 'items'} from yesterday${
+            res.usedOfflineFallback ? ' (offline cache)' : ''
+          }`
+        )
+        refetchLogs()
+      }
+      setTimeout(() => setCopyStatusMsg(null), 3200)
+    } catch {
+      setCopyStatusMsg('Could not copy meals')
+      setTimeout(() => setCopyStatusMsg(null), 3200)
+    } finally {
+      setIsCopying(false)
+    }
+  }
+
+  async function handleCopySlotFromYesterday(slot: MealLog['meal_slot']) {
+    if (!user || isCopying) return
+    const prevDate = getPreviousDateString(selectedDate)
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    setIsCopying(true)
+    setCopyStatusMsg(null)
+    try {
+      const { start, end } = dateRange(prevDate)
+      const res = await copyMealsBetweenDates({
+        sourceDate: prevDate,
+        targetDate: selectedDate,
+        userId: user.id,
+        isGuest,
+        slotFilter: slot,
+        targetSlot: slot,
+        activePhaseId: activePhase?.id,
+        isTrainingDay,
+        fetchSourceMeals: isGuest
+          ? undefined
+          : async () => {
+              const r = await pb.collection('meal_logs').getList(1, 200, {
+                filter: pb.filter('user = {:userId} && date >= {:start} && date <= {:end}', {
+                  userId: user.id,
+                  start,
+                  end,
+                }),
+                sort: 'meal_slot,-id',
+                expand: 'food_item',
+              })
+              return r.items as MealLog[]
+            },
+        createRemoteMeal: isGuest
+          ? undefined
+          : async (payload) => createRecordAllowingZeroMacros<MealLog>('meal_logs', payload),
+      })
+
+      setCopyMenuSlot(null)
+      if (res.copiedCount === 0) {
+        setCopyStatusMsg(`No ${MEAL_SLOT_LABELS[slot]} logged yesterday`)
+      } else {
+        setCopyStatusMsg(
+          `Copied ${res.copiedCount} ${MEAL_SLOT_LABELS[slot]} ${
+            res.copiedCount === 1 ? 'item' : 'items'
+          } from yesterday`
+        )
+        refetchLogs()
+      }
+      setTimeout(() => setCopyStatusMsg(null), 3200)
+    } catch {
+      setCopyStatusMsg(`Could not copy ${MEAL_SLOT_LABELS[slot]}`)
+      setTimeout(() => setCopyStatusMsg(null), 3200)
+    } finally {
+      setIsCopying(false)
+    }
+  }
+
+  async function handleCopySlotToDate(slot: MealLog['meal_slot'], destDate: string) {
+    if (!user || isCopying || !/^\d{4}-\d{2}-\d{2}$/.test(destDate)) return
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    setIsCopying(true)
+    setCopyStatusMsg(null)
+    try {
+      const slotEntries = mealLogs.filter((l) => l.meal_slot === slot)
+      const res = await copyMealsBetweenDates({
+        sourceDate: selectedDate,
+        targetDate: destDate,
+        userId: user.id,
+        isGuest,
+        slotFilter: slot,
+        targetSlot: slot,
+        activePhaseId: activePhase?.id,
+        isTrainingDay,
+        fetchSourceMeals: isGuest ? undefined : async () => slotEntries,
+        createRemoteMeal: isGuest
+          ? undefined
+          : async (payload) => createRecordAllowingZeroMacros<MealLog>('meal_logs', payload),
+      })
+
+      setCopyMenuSlot(null)
+      setCopyStatusMsg(
+        res.copiedCount === 0
+          ? `Nothing in ${MEAL_SLOT_LABELS[slot]} to copy`
+          : `Copied ${MEAL_SLOT_LABELS[slot]} (${res.copiedCount}) to ${destDate}`
+      )
+      if (destDate === selectedDate) refetchLogs()
+      setTimeout(() => setCopyStatusMsg(null), 3200)
+    } catch {
+      setCopyStatusMsg(`Could not copy ${MEAL_SLOT_LABELS[slot]} to ${destDate}`)
+      setTimeout(() => setCopyStatusMsg(null), 3200)
+    } finally {
+      setIsCopying(false)
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -352,9 +530,11 @@ export default function DashboardPage() {
   }
 
   const macroProgress = (() => {
-    if (!activePhase) return null
-    const targets  = phaseToTargets(activePhase)
-    const dayTarget: MacroTargets = selectDayTargets(targets, isTrainingDay ? 'training' : 'rest')
+    if (!resolvedTargets) return null
+    const dayTarget: MacroTargets = selectDayTargets(
+      resolvedTargets.targets,
+      isTrainingDay ? 'training' : 'rest'
+    )
     return calcMacroProgress(dayTarget, mealLogs)
   })()
 
@@ -386,7 +566,7 @@ export default function DashboardPage() {
   return (
     <main
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
-      className="max-w-lg mx-auto px-4 py-6 pb-24"
+      className="max-w-lg mx-auto px-4 py-6 pb-32"
     >
       {/* ── HEADER ── */}
       <header className="flex items-start justify-between mb-4">
@@ -411,24 +591,38 @@ export default function DashboardPage() {
 
         {/* Training / Rest toggle — most prominent interactive element */}
         <button
-          onClick={toggleTrainingDay}
+          type="button"
+          onClick={() => { void toggleTrainingDay() }}
+          disabled={isTogglingTrainingDay}
           style={
             isTrainingDay
               ? { backgroundColor: 'var(--accent)', color: '#fff' }
               : { backgroundColor: 'var(--bg-card)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
           }
-          className="rounded-full px-4 py-2 text-sm font-semibold transition-all shrink-0"
+          className="rounded-full px-4 py-2 text-sm font-semibold transition-all shrink-0 disabled:opacity-60"
+          aria-pressed={isTrainingDay}
           aria-label={`Day type: ${isTrainingDay ? 'Training' : 'Rest'} — tap to toggle`}
         >
           {isTrainingDay ? 'Training' : 'Rest'}
         </button>
       </header>
 
+      {trainingDayError && (
+        <div
+          role="alert"
+          style={{
+            backgroundColor: 'rgba(239, 68, 68, 0.12)',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            color: '#EF4444',
+          }}
+          className="rounded-xl px-3.5 py-2 mb-4 text-xs"
+        >
+          Could not update day type: {trainingDayError}
+        </div>
+      )}
+
       {/* ── DATE NAVIGATION ── */}
-      <div
-        style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-        className="rounded-2xl px-4 py-2.5 mb-4 flex items-center justify-between"
-      >
+      <div className="vm-card px-4 py-2.5 mb-4 flex items-center justify-between">
         <button
           onClick={() => shiftDate(-1)}
           style={{ color: 'var(--text-primary)', backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border)' }}
@@ -467,8 +661,41 @@ export default function DashboardPage() {
       </div>
 
       {/* ── MACRO CARDS ── */}
+      {targetsModalOpen && (
+        <EditTargetsModal
+          mode="quick"
+          activePhase={activePhase}
+          standaloneTargets={standaloneTargets}
+          userId={pb.authStore.model?.id || user?.id}
+          isGuest={localStore.isGuestMode() || !pb.authStore.isValid}
+          highlightDay={isTrainingDay ? 'training' : 'rest'}
+          onSaved={(_updated, notice) => {
+            void refreshPhase()
+            if (notice) {
+              setCopyStatusMsg(notice)
+              setTimeout(() => setCopyStatusMsg(null), 2600)
+            }
+          }}
+          onClose={() => setTargetsModalOpen(false)}
+        />
+      )}
+
       {macroProgress ? (
-        <div className="flex flex-col gap-3 mb-4">
+        <div className="flex flex-col gap-2.5 mb-4">
+          <div className="flex items-center justify-between px-0.5">
+            <span style={{ color: 'var(--text-muted)' }} className="text-[11px] font-medium uppercase tracking-wider">
+              {isTrainingDay ? 'Training day' : 'Rest day'}
+              {resolvedTargets?.source === 'standalone' ? ' · Standalone' : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => setTargetsModalOpen(true)}
+              style={{ color: 'var(--accent)' }}
+              className="text-[11px] font-semibold"
+            >
+              Edit targets ✎
+            </button>
+          </div>
           {/* Protein first — primary macro per CLAUDE.md */}
           <MacroCard
             consumed={macroProgress.consumed.protein_g}
@@ -476,32 +703,45 @@ export default function DashboardPage() {
             pct={macroProgress.pct_protein}
             unit="g protein"
             prominent
+            macroKind="protein"
           />
           <MacroCard
             consumed={macroProgress.consumed.calories}
             remaining={macroProgress.remaining.calories}
             pct={macroProgress.pct_calories}
             unit="kcal"
+            macroKind="calories"
           />
         </div>
       ) : (
         <div
           style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
-          className="rounded-2xl p-5 mb-4 text-sm text-center"
+          className="vm-card p-5 mb-4 text-sm text-center flex flex-col items-center gap-2.5"
         >
-          No active phase — you can still log meals, weight, and cardio. Set up a{' '}
-          <Link href="/phase" style={{ color: 'var(--accent)' }} className="underline decoration-dotted">
-            Phase
-          </Link>{' '}
-          anytime for daily macro targets.
+          <p>
+            No active phase — you can still log meals, weight, and cardio. Set up a{' '}
+            <Link href="/phase" style={{ color: 'var(--accent)' }} className="underline decoration-dotted">
+              Phase
+            </Link>{' '}
+            or set quick standalone targets below.
+          </p>
+          <button
+            type="button"
+            onClick={() => setTargetsModalOpen(true)}
+            style={{
+              backgroundColor: 'var(--bg-secondary)',
+              border: '1px solid var(--accent)',
+              color: 'var(--accent)',
+            }}
+            className="rounded-lg px-3.5 py-1.5 text-xs font-semibold"
+          >
+            Set Daily Targets
+          </button>
         </div>
       )}
 
       {/* ── TREND WEIGHT ── */}
-      <div
-        style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-        className="rounded-2xl px-5 py-4 mb-4 flex items-center justify-between"
-      >
+      <div className="vm-card px-5 py-4 mb-4 flex items-center justify-between">
         <div>
           {trendLoading ? (
             <span style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse">
@@ -533,10 +773,7 @@ export default function DashboardPage() {
       </div>
 
       {/* ── CARDIO PROGRESS ── */}
-      <div
-        style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-        className="rounded-2xl px-4 py-3.5 mb-4"
-      >
+      <div className="vm-card px-4 py-3.5 mb-4">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <p style={{ color: 'var(--text-muted)' }} className="text-xs font-medium">
@@ -708,16 +945,16 @@ export default function DashboardPage() {
       {/* ── ACTION BUTTONS ── */}
       <div className="grid grid-cols-2 gap-3 mb-4">
         <Link
-          href="/log/meal"
+          href={`/log/meal?date=${selectedDate}`}
           style={{ backgroundColor: 'var(--accent)' }}
-          className="rounded-xl py-3.5 text-sm font-semibold text-white text-center transition-opacity active:opacity-80"
+          className="vm-btn py-3.5 text-sm font-semibold text-white text-center transition-opacity active:opacity-80"
         >
           + Log Meal
         </Link>
         <Link
           href="/log/weight"
           style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--accent)', color: 'var(--accent)' }}
-          className="rounded-xl py-3.5 text-sm font-semibold text-center transition-opacity active:opacity-80"
+          className="vm-btn py-3.5 text-sm font-semibold text-center transition-opacity active:opacity-80"
         >
           + Log Weight
         </Link>
@@ -741,232 +978,379 @@ export default function DashboardPage() {
           >
             {isToday ? "Today's Meals" : `Meals for ${formatDisplayDate(selectedDate)}`}
           </h2>
-          {usingCachedMeals && (
-            <span
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyYesterdayDay}
+              disabled={isCopying}
               style={{
-                color: 'var(--text-muted)',
                 backgroundColor: 'var(--bg-card)',
                 border: '1px solid var(--border)',
+                color: 'var(--accent)',
               }}
-              className="text-[11px] rounded-full px-2.5 py-0.5 shrink-0"
+              className="text-[11px] font-semibold rounded-full px-2.5 py-1 transition-opacity active:opacity-75 disabled:opacity-50"
             >
-              Offline · showing cached meals
-            </span>
-          )}
+              {isCopying ? 'Copying…' : 'Copy Yesterday'}
+            </button>
+          </div>
         </div>
+
+        {(usingCachedMeals || copyStatusMsg) && (
+          <div className="flex flex-wrap gap-2 mb-3">
+            {usingCachedMeals && (
+              <span
+                style={{
+                  color: 'var(--text-muted)',
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--border)',
+                }}
+                className="text-[11px] rounded-full px-2.5 py-0.5"
+              >
+                Offline · showing cached meals
+              </span>
+            )}
+            {copyStatusMsg && (
+              <span
+                style={{
+                  color: 'var(--accent)',
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--border)',
+                }}
+                className="text-[11px] font-medium rounded-full px-2.5 py-0.5"
+              >
+                {copyStatusMsg}
+              </span>
+            )}
+          </div>
+        )}
 
         {logsLoading ? (
           <p style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse">
             Loading meals…
           </p>
-        ) : Object.keys(logsBySlot).length === 0 ? (
-          <div
-            style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
-            className="rounded-2xl p-5 text-sm text-center"
-          >
-            {isToday
-              ? 'No meals logged yet today — tap + Log Meal to start'
-              : `No meals logged for ${formatDisplayDate(selectedDate)}`}
-          </div>
         ) : (
-          <div className="flex flex-col gap-4">
-            {MEAL_SLOT_ORDER.filter((slot) => logsBySlot[slot]).map((slot) => (
-              <div key={slot}>
-                <h3
-                  style={{ color: 'var(--text-muted)' }}
-                  className="text-xs font-semibold uppercase tracking-wider mb-2"
-                >
-                  {MEAL_SLOT_LABELS[slot]}
-                </h3>
-                <div
-                  style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-                  className="rounded-xl overflow-hidden"
-                >
-                  {logsBySlot[slot].map((log, idx) => {
-                    const isEditing    = editingLog?.id      === log.id
-                    const isMenuOpen   = openMenuId          === log.id
-                    const isConfirming = confirmDeleteId     === log.id
-                    const hasBorder    = idx < logsBySlot[slot].length - 1
-                    const dividerStyle = hasBorder ? { borderBottom: '1px solid var(--border)' } : {}
+          <div className="flex flex-col gap-3.5">
+            {MEAL_SLOT_ORDER.filter(
+              (slot) => CORE_MEAL_SLOTS.includes(slot) || Boolean(logsBySlot[slot])
+            ).map((slot) => {
+              const slotLogs = logsBySlot[slot] ?? []
+              const slotCal = Math.round(slotLogs.reduce((s, l) => s + (l.calories ?? 0), 0))
+              const slotProt = Math.round(slotLogs.reduce((s, l) => s + (l.protein_g ?? 0), 0) * 10) / 10
+              const isCopyMenuOpen = copyMenuSlot === slot
 
-                    // ── EDIT FORM ──
-                    if (isEditing) {
-                      const amountNum = parseFloat(editingLog!.amountG) || 0
-                      const preview: MacroTotals | null =
-                        amountNum > 0 ? scaleMacros(logPer100g(log), amountNum) : null
+              return (
+                <div key={slot}>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <h3
+                        style={{ color: 'var(--text-muted)' }}
+                        className="text-xs font-semibold uppercase tracking-wider"
+                      >
+                        {MEAL_SLOT_LABELS[slot]}
+                      </h3>
+                      {slotLogs.length > 0 && (
+                        <span
+                          style={{ color: 'var(--text-muted)' }}
+                          className="text-[11px] tabular-nums"
+                        >
+                          {slotCal} kcal · {slotProt}g P
+                        </span>
+                      )}
+                    </div>
 
-                      return (
-                        <div key={log.id} style={dividerStyle} className="px-4 py-3">
-                          <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium mb-3">
-                            {getMealDisplayName(log)}
-                          </p>
-                          <div className="flex gap-2 mb-2">
-                            <input
-                              type="number"
-                              inputMode="decimal"
-                              step="0.1"
-                              min="0"
-                              value={editingLog!.amountG}
-                              disabled={!log.food_item}
-                              onChange={(e) =>
-                                setEditingLog((prev) =>
-                                  prev ? { ...prev, amountG: e.target.value } : null
-                                )
-                              }
-                              style={{
-                                backgroundColor: log.food_item ? 'var(--bg-secondary)' : 'var(--bg-primary)',
-                                border: '1px solid var(--border)',
-                                color: log.food_item ? 'var(--text-primary)' : 'var(--text-muted)',
-                                opacity: log.food_item ? 1 : 0.5,
-                              }}
-                              className="w-24 rounded-lg px-3 py-1.5 text-sm"
-                              placeholder="grams"
-                            />
-                            <select
-                              value={editingLog!.slot}
-                              onChange={(e) =>
-                                setEditingLog((prev) =>
-                                  prev ? { ...prev, slot: e.target.value as MealLog['meal_slot'] } : null
-                                )
-                              }
-                              style={{
-                                backgroundColor: 'var(--bg-secondary)',
-                                border: '1px solid var(--border)',
-                                color: 'var(--text-primary)',
-                              }}
-                              className="flex-1 rounded-lg px-3 py-1.5 text-sm"
-                            >
-                              {MEAL_SLOT_ORDER.map((s) => (
-                                <option key={s} value={s}>{MEAL_SLOT_LABELS[s]}</option>
-                              ))}
-                            </select>
-                          </div>
-                          {!log.food_item && (
-                            <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-1 mb-1">
-                              Grams cannot be adjusted for quick-add entries.
-                              You can change the meal slot below.
-                            </p>
-                          )}
-                          {preview && log.food_item && (
-                            <p style={{ color: 'var(--text-muted)' }} className="text-xs mb-2">
-                              {Math.round(preview.calories)} kcal · {Math.round(preview.protein_g * 10) / 10}g P
-                            </p>
-                          )}
-                          <div className="flex gap-4 mt-1">
-                            <button
-                              onClick={handleSaveEdit}
-                              style={{ color: 'var(--accent)' }}
-                              className="text-sm font-semibold"
-                            >
-                              Save
-                            </button>
-                            <button
-                              onClick={() => setEditingLog(null)}
-                              style={{ color: 'var(--text-muted)' }}
-                              className="text-sm"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    }
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCopyMenuSlot(isCopyMenuOpen ? null : slot)
+                          setCopyTargetDate(selectedDate)
+                        }}
+                        style={{
+                          backgroundColor: 'var(--bg-card)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-muted)',
+                        }}
+                        className="rounded-lg px-2 py-1 text-[11px] font-medium"
+                        aria-label={`Copy ${MEAL_SLOT_LABELS[slot]}`}
+                      >
+                        Copy
+                      </button>
+                      <Link
+                        href={`/log/meal?slot=${slot}&date=${selectedDate}`}
+                        style={{
+                          backgroundColor: 'var(--bg-card)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--accent)',
+                        }}
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-base font-bold leading-none active:opacity-75"
+                        aria-label={`Add food to ${MEAL_SLOT_LABELS[slot]}`}
+                      >
+                        +
+                      </Link>
+                    </div>
+                  </div>
 
-                    // ── NORMAL ROW ──
-                    return (
-                      <div key={log.id} style={dividerStyle}>
-                        {/* Main row */}
-                        <div className="flex items-center px-4 py-3">
-                          <div className="min-w-0 flex-1">
-                            <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium truncate">
-                              {getMealDisplayName(log)}
-                            </p>
-                            <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
-                              {log.amount_g}g
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0 ml-4">
-                            <p style={{ color: 'var(--text-primary)' }} className="text-sm tabular-nums">
-                              {log.calories} kcal
-                            </p>
-                            <p style={{ color: 'var(--accent)' }} className="text-xs font-semibold tabular-nums">
-                              {log.protein_g}g P
-                            </p>
-                          </div>
-                          <button
-                            onClick={() => {
-                              setOpenMenuId(isMenuOpen ? null : log.id)
-                              setConfirmDeleteId(null)
+                  {/* Per-slot Copy popover */}
+                  {isCopyMenuOpen && (
+                    <div
+                      style={{
+                        backgroundColor: 'var(--bg-secondary)',
+                        border: '1px solid var(--border)',
+                      }}
+                      className="rounded-xl p-3 mb-2 flex flex-col gap-2"
+                    >
+                      <button
+                        type="button"
+                        disabled={isCopying}
+                        onClick={() => handleCopySlotFromYesterday(slot)}
+                        style={{
+                          backgroundColor: 'var(--bg-card)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--accent)',
+                        }}
+                        className="w-full rounded-lg py-2 text-xs font-semibold"
+                      >
+                        Copy yesterday&apos;s {MEAL_SLOT_LABELS[slot]} here
+                      </button>
+                      {slotLogs.length > 0 && (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="date"
+                            value={copyTargetDate}
+                            onChange={(e) => setCopyTargetDate(e.target.value)}
+                            style={{
+                              backgroundColor: 'var(--bg-card)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-primary)',
                             }}
-                            style={{ color: 'var(--text-muted)' }}
-                            className="ml-3 text-base shrink-0 leading-none px-1"
-                            aria-label="Options"
+                            className="flex-1 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={isCopying}
+                            onClick={() => handleCopySlotToDate(slot, copyTargetDate)}
+                            style={{ backgroundColor: 'var(--accent)' }}
+                            className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white shrink-0"
                           >
-                            ···
+                            Copy to Date
                           </button>
                         </div>
+                      )}
+                    </div>
+                  )}
 
-                        {/* Inline action row */}
-                        {isMenuOpen && !isConfirming && (
-                          <div
-                            style={{ borderTop: '1px solid var(--border)' }}
-                            className="flex gap-4 px-4 py-2"
-                          >
-                            <button
-                              onClick={() => {
-                                setEditingLog({
-                                  id:     log.id,
-                                  amountG: String(log.amount_g),
-                                  slot:    log.meal_slot,
-                                })
-                                setOpenMenuId(null)
-                              }}
-                              style={{ color: 'var(--accent)' }}
-                              className="text-sm font-medium"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              onClick={() => setConfirmDeleteId(log.id)}
-                              style={{ color: 'var(--text-primary)' }}
-                              className="text-sm font-medium"
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        )}
+                  {slotLogs.length === 0 ? (
+                    <Link
+                      href={`/log/meal?slot=${slot}&date=${selectedDate}`}
+                      style={{
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-muted)',
+                      }}
+                      className="block rounded-xl border border-dashed px-3.5 py-2 text-xs transition-opacity active:opacity-70"
+                    >
+                      + Add {MEAL_SLOT_LABELS[slot].toLowerCase()}
+                    </Link>
+                  ) : (
+                    <div className="vm-card overflow-hidden">
+                      {slotLogs.map((log, idx) => {
+                        const isEditing    = editingLog?.id      === log.id
+                        const isMenuOpen   = openMenuId          === log.id
+                        const isConfirming = confirmDeleteId     === log.id
+                        const hasBorder    = idx < slotLogs.length - 1
+                        const dividerStyle = hasBorder ? { borderBottom: '1px solid var(--border)' } : {}
 
-                        {/* Delete confirmation row */}
-                        {isConfirming && (
-                          <div
-                            style={{ borderTop: '1px solid var(--border)' }}
-                            className="flex items-center gap-3 px-4 py-2"
-                          >
-                            <p style={{ color: 'var(--text-muted)' }} className="text-xs flex-1">
-                              Remove this meal?
-                            </p>
-                            <button
-                              onClick={() => handleDeleteLog(log.id)}
-                              style={{ color: 'var(--text-primary)' }}
-                              className="text-sm font-medium"
-                            >
-                              Remove
-                            </button>
-                            <button
-                              onClick={() => { setConfirmDeleteId(null); setOpenMenuId(null) }}
-                              style={{ color: 'var(--accent)' }}
-                              className="text-sm font-semibold"
-                            >
-                              Keep
-                            </button>
+                        // ── EDIT FORM ──
+                        if (isEditing) {
+                          const amountNum = parseFloat(editingLog!.amountG) || 0
+                          const preview: MacroTotals | null =
+                            amountNum > 0 ? scaleMacros(logPer100g(log), amountNum) : null
+
+                          return (
+                            <div key={log.id} style={dividerStyle} className="px-4 py-3">
+                              <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium mb-3">
+                                {getMealDisplayName(log)}
+                              </p>
+                              <div className="flex gap-2 mb-2">
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="0.1"
+                                  min="0"
+                                  autoFocus
+                                  value={editingLog!.amountG}
+                                  disabled={!log.food_item}
+                                  onChange={(e) =>
+                                    setEditingLog((prev) =>
+                                      prev ? { ...prev, amountG: e.target.value } : null
+                                    )
+                                  }
+                                  style={{
+                                    backgroundColor: log.food_item ? 'var(--bg-secondary)' : 'var(--bg-primary)',
+                                    border: '1px solid var(--border)',
+                                    color: log.food_item ? 'var(--text-primary)' : 'var(--text-muted)',
+                                    opacity: log.food_item ? 1 : 0.5,
+                                  }}
+                                  className="w-24 rounded-lg px-3 py-1.5 text-sm tabular-nums"
+                                  placeholder="grams"
+                                />
+                                <select
+                                  value={editingLog!.slot}
+                                  onChange={(e) =>
+                                    setEditingLog((prev) =>
+                                      prev ? { ...prev, slot: e.target.value as MealLog['meal_slot'] } : null
+                                    )
+                                  }
+                                  style={{
+                                    backgroundColor: 'var(--bg-secondary)',
+                                    border: '1px solid var(--border)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                  className="flex-1 rounded-lg px-3 py-1.5 text-sm"
+                                >
+                                  {MEAL_SLOT_ORDER.map((s) => (
+                                    <option key={s} value={s}>{MEAL_SLOT_LABELS[s]}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              {!log.food_item && (
+                                <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-1 mb-1">
+                                  Grams cannot be adjusted for quick-add entries.
+                                  You can change the meal slot below.
+                                </p>
+                              )}
+                              {preview && log.food_item && (
+                                <p style={{ color: 'var(--text-muted)' }} className="text-xs mb-2 tabular-nums">
+                                  {Math.round(preview.calories)} kcal · {Math.round(preview.protein_g * 10) / 10}g P
+                                </p>
+                              )}
+                              <div className="flex gap-4 mt-1">
+                                <button
+                                  onClick={handleSaveEdit}
+                                  style={{ color: 'var(--accent)' }}
+                                  className="text-sm font-semibold"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  onClick={() => setEditingLog(null)}
+                                  style={{ color: 'var(--text-muted)' }}
+                                  className="text-sm"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        }
+
+                        // ── NORMAL ROW (with 1-tap gram quick-edit) ──
+                        return (
+                          <div key={log.id} style={dividerStyle}>
+                            <div className="flex items-center px-4 py-3">
+                              <div className="min-w-0 flex-1">
+                                <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium truncate">
+                                  {getMealDisplayName(log)}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingLog({
+                                      id: log.id,
+                                      amountG: String(log.amount_g),
+                                      slot: log.meal_slot,
+                                    })
+                                    setOpenMenuId(null)
+                                    setConfirmDeleteId(null)
+                                  }}
+                                  style={{ color: 'var(--text-muted)' }}
+                                  className="text-xs mt-0.5 tabular-nums underline decoration-dotted hover:opacity-80"
+                                  aria-label={`Quick edit grams for ${getMealDisplayName(log)}`}
+                                >
+                                  {log.amount_g}g ✎
+                                </button>
+                              </div>
+                              <div className="text-right shrink-0 ml-4">
+                                <p style={{ color: 'var(--text-primary)' }} className="text-sm tabular-nums">
+                                  {log.calories} kcal
+                                </p>
+                                <p style={{ color: 'var(--macro-protein)' }} className="text-xs font-semibold tabular-nums">
+                                  {log.protein_g}g P
+                                </p>
+                              </div>
+                              <button
+                                onClick={() => {
+                                  setOpenMenuId(isMenuOpen ? null : log.id)
+                                  setConfirmDeleteId(null)
+                                }}
+                                style={{ color: 'var(--text-muted)' }}
+                                className="ml-3 text-base shrink-0 leading-none px-1"
+                                aria-label="Options"
+                              >
+                                ···
+                              </button>
+                            </div>
+
+                            {isMenuOpen && !isConfirming && (
+                              <div
+                                style={{ borderTop: '1px solid var(--border)' }}
+                                className="flex gap-4 px-4 py-2"
+                              >
+                                <button
+                                  onClick={() => {
+                                    setEditingLog({
+                                      id:     log.id,
+                                      amountG: String(log.amount_g),
+                                      slot:    log.meal_slot,
+                                    })
+                                    setOpenMenuId(null)
+                                  }}
+                                  style={{ color: 'var(--accent)' }}
+                                  className="text-sm font-medium"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  onClick={() => setConfirmDeleteId(log.id)}
+                                  style={{ color: 'var(--text-primary)' }}
+                                  className="text-sm font-medium"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            )}
+
+                            {isConfirming && (
+                              <div
+                                style={{ borderTop: '1px solid var(--border)' }}
+                                className="flex items-center gap-3 px-4 py-2"
+                              >
+                                <p style={{ color: 'var(--text-muted)' }} className="text-xs flex-1">
+                                  Remove this meal?
+                                </p>
+                                <button
+                                  onClick={() => handleDeleteLog(log.id)}
+                                  style={{ color: 'var(--text-primary)' }}
+                                  className="text-sm font-medium"
+                                >
+                                  Remove
+                                </button>
+                                <button
+                                  onClick={() => { setConfirmDeleteId(null); setOpenMenuId(null) }}
+                                  style={{ color: 'var(--accent)' }}
+                                  className="text-sm font-semibold"
+                                >
+                                  Keep
+                                </button>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    )
-                  })}
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </section>

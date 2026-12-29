@@ -1,16 +1,35 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
-import { pb, localStore, GUEST_USER_ID } from '@/lib/pocketbase'
-import type { Phase, TrainingDay } from '@/lib/pocketbase'
+import { useState, useEffect, useCallback, useRef } from 'react'
+import { pb, localStore, GUEST_USER_ID, formatPocketBaseError } from '@/lib/pocketbase'
+import type { Phase, StandaloneTargets, TrainingDay } from '@/lib/pocketbase'
+import {
+  TARGETS_UPDATED_EVENT,
+  getCachedActivePhase,
+  getStandaloneTargets,
+  mergePhaseWithLocalExtras,
+  resolveDailyTargets,
+  setCachedActivePhase,
+  type ResolvedDailyTargets,
+} from '@/lib/targets'
+import {
+  isNotFoundError,
+  makeSyntheticTrainingDay,
+  toggleTrainingDayRecord,
+} from '@/lib/training-day'
 import { useAuth } from './useAuth'
 
 interface UsePhaseResult {
   activePhase: Phase | null
+  standaloneTargets: StandaloneTargets | null
+  resolvedTargets: ResolvedDailyTargets | null
   isLoading: boolean
   error: string | null
   isTrainingDay: boolean
+  isTogglingTrainingDay: boolean
+  trainingDayError: string | null
   toggleTrainingDay: () => Promise<void>
+  refreshPhase: () => Promise<void>
 }
 
 function todayDateString(): string {
@@ -24,40 +43,85 @@ function todayDateString(): string {
 export function usePhase(targetDate?: string): UsePhaseResult {
   const { user } = useAuth()
   const [activePhase, setActivePhase] = useState<Phase | null>(null)
+  const [standaloneTargets, setStandaloneTargets] = useState<StandaloneTargets | null>(null)
   const [trainingDay, setTrainingDay] = useState<TrainingDay | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [isTogglingTrainingDay, setIsTogglingTrainingDay] = useState(false)
+  const [trainingDayError, setTrainingDayError] = useState<string | null>(null)
+  const isTogglingRef = useRef(false)
 
   const selectedDate = targetDate ?? todayDateString()
 
-  useEffect(() => {
+  const readLocalTargetsSnapshot = useCallback(() => {
     const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
     const userId = pb.authStore.model?.id || user?.id
-    if (!isGuest && !userId) {
-      setIsLoading(false)
-      setActivePhase(null)
-      setTrainingDay(null)
+    setStandaloneTargets(getStandaloneTargets())
+
+    if (isGuest) {
+      const phases = localStore.getPhases()
+      const active = phases.find((p) => p.status === 'active') || null
+      setActivePhase(active ? mergePhaseWithLocalExtras(active) : null)
       return
     }
 
-    let cancelled = false
+    if (userId) {
+      const cached = getCachedActivePhase(userId)
+      if (cached) setActivePhase(cached)
+    }
+  }, [user])
 
-    const fetchData = async () => {
+  const fetchData = useCallback(
+    async (silent = false) => {
+      const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+      const userId = pb.authStore.model?.id || user?.id
+
+      setStandaloneTargets(getStandaloneTargets())
+
+      if (!isGuest && !userId) {
+        setIsLoading(false)
+        setActivePhase(null)
+        setTrainingDay(null)
+        return
+      }
+
       try {
-        setIsLoading(true)
+        if (!silent) setIsLoading(true)
         setError(null)
+        setTrainingDayError(null)
 
         if (isGuest) {
           const phases = localStore.getPhases()
           const active = phases.find((p) => p.status === 'active') || null
-          if (!cancelled) setActivePhase(active)
-          if (!cancelled) setTrainingDay(null)
+          const merged = active ? mergePhaseWithLocalExtras(active) : null
+          setActivePhase(merged)
+          setCachedActivePhase(merged, GUEST_USER_ID)
+          const savedIsTraining = localStore.getGuestTrainingDay(selectedDate)
+          setTrainingDay(
+            savedIsTraining
+              ? makeSyntheticTrainingDay(
+                  selectedDate,
+                  GUEST_USER_ID,
+                  true,
+                  `guest-td-${selectedDate}`
+                )
+              : null
+          )
         } else {
-          const phases = await pb.collection('phases').getList(1, 1, {
-            filter: pb.filter('user = {:userId} && status = "active"', { userId }),
-            sort: '-start_date',
-          })
-          if (!cancelled) setActivePhase((phases.items[0] as Phase) ?? null)
+          try {
+            const phases = await pb.collection('phases').getList(1, 1, {
+              filter: pb.filter('user = {:userId} && status = "active"', { userId }),
+              sort: '-start_date',
+            })
+            const rawPhase = (phases.items[0] as Phase) ?? null
+            const merged = rawPhase ? mergePhaseWithLocalExtras(rawPhase) : null
+            setActivePhase(merged)
+            setCachedActivePhase(merged, userId)
+          } catch {
+            // Network/offline failure — fall back to last cached active phase instead of clearing
+            const cached = getCachedActivePhase(userId)
+            setActivePhase(cached)
+          }
 
           try {
             const td = await pb.collection('training_days').getFirstListItem(
@@ -67,69 +131,130 @@ export function usePhase(targetDate?: string): UsePhaseResult {
                 endDate: `${selectedDate} 23:59:59`,
               })
             )
-            if (!cancelled) setTrainingDay(td as TrainingDay)
-          } catch {
-            // No training_day record for target date yet — default to rest
-            if (!cancelled) setTrainingDay(null)
+            const tdRecord = td as TrainingDay
+            setTrainingDay(tdRecord)
+            localStore.setCachedTrainingDay(selectedDate, Boolean(tdRecord.is_training), userId)
+          } catch (err) {
+            if (isNotFoundError(err)) {
+              setTrainingDay(null)
+              localStore.setCachedTrainingDay(selectedDate, false, userId)
+            } else {
+              const cached = localStore.getCachedTrainingDay(selectedDate, userId)
+              setTrainingDay(
+                cached
+                  ? makeSyntheticTrainingDay(
+                      selectedDate,
+                      userId,
+                      true,
+                      `cached-td-${selectedDate}`
+                    )
+                  : null
+              )
+            }
           }
         }
       } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to load phase data')
-        }
+        setError(err instanceof Error ? err.message : 'Failed to load phase data')
       } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!silent) setIsLoading(false)
       }
-    }
+    },
+    [user, selectedDate]
+  )
 
-    fetchData()
-    return () => {
-      cancelled = true
+  useEffect(() => {
+    void fetchData(false)
+  }, [fetchData])
+
+  // Instant cross-screen synchronization when targets are edited on /phase, /settings, or /dashboard
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleTargetsUpdated = () => {
+      readLocalTargetsSnapshot()
     }
-  }, [user, selectedDate])
+    const handleFocus = () => {
+      readLocalTargetsSnapshot()
+    }
+    window.addEventListener(TARGETS_UPDATED_EVENT, handleTargetsUpdated)
+    window.addEventListener('focus', handleFocus)
+    return () => {
+      window.removeEventListener(TARGETS_UPDATED_EVENT, handleTargetsUpdated)
+      window.removeEventListener('focus', handleFocus)
+    }
+  }, [readLocalTargetsSnapshot])
 
   const toggleTrainingDay = useCallback(async (): Promise<void> => {
+    if (isTogglingRef.current) return
     const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
     const userId = pb.authStore.model?.id || user?.id
 
-    if (isGuest) {
-      setTrainingDay((prev) =>
-        prev
-          ? null
-          : ({
-              id: 'guest-td',
-              user: GUEST_USER_ID,
-              date: `${selectedDate} 00:00:00`,
-              is_training: true,
-              collectionId: 'training_days',
-              collectionName: 'training_days',
-              created: new Date().toISOString(),
-              updated: new Date().toISOString(),
-            } as TrainingDay)
-      )
-      return
-    }
+    if (!isGuest && (!userId || !pb.authStore.isValid)) return
 
-    if (!userId || !pb.authStore.isValid) return
-    const newIsTraining = !(trainingDay?.is_training ?? false)
+    isTogglingRef.current = true
+    setIsTogglingTrainingDay(true)
+    setTrainingDayError(null)
 
-    if (trainingDay) {
-      const updated = await pb.collection('training_days').update(trainingDay.id, {
-        is_training: newIsTraining,
+    try {
+      const result = await toggleTrainingDayRecord({
+        date: selectedDate,
+        userId: isGuest ? GUEST_USER_ID : (userId as string),
+        isGuest,
+        currentRecord: trainingDay,
+        currentIsTraining: trainingDay?.is_training ?? false,
+        activePhaseId: activePhase?.id,
+        remote: isGuest
+          ? undefined
+          : {
+              create: async (payload) =>
+                (await pb.collection('training_days').create(payload)) as TrainingDay,
+              update: async (id, payload) =>
+                (await pb.collection('training_days').update(id, payload)) as TrainingDay,
+              delete: async (id) => {
+                await pb.collection('training_days').delete(id)
+              },
+              findExisting: async () => {
+                try {
+                  return (await pb.collection('training_days').getFirstListItem(
+                    pb.filter('user = {:userId} && date >= {:startDate} && date <= {:endDate}', {
+                      userId,
+                      startDate: `${selectedDate} 00:00:00`,
+                      endDate: `${selectedDate} 23:59:59`,
+                    })
+                  )) as TrainingDay
+                } catch (err) {
+                  if (isNotFoundError(err)) return null
+                  throw err
+                }
+              },
+            },
       })
-      setTrainingDay(updated as TrainingDay)
-    } else {
-      const created = await pb.collection('training_days').create({
-        user: userId,
-        date: `${selectedDate} 00:00:00`,
-        is_training: newIsTraining,
-        ...(activePhase ? { phase: activePhase.id } : {}),
-      })
-      setTrainingDay(created as TrainingDay)
+      setTrainingDay(result.record)
+    } catch (err) {
+      setTrainingDayError(formatPocketBaseError(err, 'Could not update day type'))
+    } finally {
+      isTogglingRef.current = false
+      setIsTogglingTrainingDay(false)
     }
   }, [user, trainingDay, activePhase, selectedDate])
 
   const isTrainingDay = trainingDay?.is_training ?? false
+  const resolvedTargets = resolveDailyTargets(activePhase, standaloneTargets)
 
-  return { activePhase, isLoading, error, isTrainingDay, toggleTrainingDay }
+  const refreshPhase = useCallback(async () => {
+    readLocalTargetsSnapshot()
+    await fetchData(true)
+  }, [readLocalTargetsSnapshot, fetchData])
+
+  return {
+    activePhase,
+    standaloneTargets,
+    resolvedTargets,
+    isLoading,
+    error,
+    isTrainingDay,
+    isTogglingTrainingDay,
+    trainingDayError,
+    toggleTrainingDay,
+    refreshPhase,
+  }
 }

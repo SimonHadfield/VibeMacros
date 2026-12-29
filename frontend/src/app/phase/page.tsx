@@ -22,6 +22,14 @@ import {
   type GoalRateKgPerWeek,
 } from '@/lib/expenditure'
 import { calculateTreadmillCalories } from '@/lib/cardio'
+import {
+  getCachedActivePhase,
+  mergePhaseWithLocalExtras,
+  notifyTargetsUpdated,
+  savePhaseLocalExtras,
+  setCachedActivePhase,
+} from '@/lib/targets'
+import { EditTargetsModal } from '@/components/edit-targets-modal'
 
 const PHASE_TYPE_OPTIONS: { value: Phase['phase_type']; label: string }[] = [
   { value: 'bulk',        label: 'Bulk' },
@@ -145,6 +153,18 @@ function PhasePageContent() {
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [editModalOpen, setEditModalOpen] = useState(false)
+  const [editNotice, setEditNotice] = useState<string | null>(null)
+  const [pendingOpenEdit, setPendingOpenEdit] = useState(false)
+
+  // Check ?edit=1 from Dashboard/Settings deep link (static export safe)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('edit') === '1') {
+      setPendingOpenEdit(true)
+    }
+  }, [])
 
   // Sync initial calculator values from user profile & latest trend weight
   useEffect(() => {
@@ -165,8 +185,10 @@ function PhasePageContent() {
     try {
       if (isGuest) {
         const guestPhases = localStore.getPhases()
-        const active = guestPhases.find((p) => p.status === 'active') || null
+        const rawActive = guestPhases.find((p) => p.status === 'active') || null
+        const active = rawActive ? mergePhaseWithLocalExtras(rawActive) : null
         setActivePhase(active)
+        setCachedActivePhase(active, GUEST_USER_ID)
         setView(active ? 'active' : 'no-phase')
         return
       }
@@ -176,20 +198,36 @@ function PhasePageContent() {
         sort: '-start_date',
       })
       if (result.items.length > 0) {
-        setActivePhase(result.items[0] as Phase)
+        const merged = mergePhaseWithLocalExtras(result.items[0] as Phase)
+        setActivePhase(merged)
+        setCachedActivePhase(merged, userId)
         setView('active')
       } else {
         setActivePhase(null)
+        setCachedActivePhase(null, userId)
         setView('no-phase')
       }
     } catch {
-      setView('no-phase')
+      const cached = getCachedActivePhase(userId)
+      if (cached) {
+        setActivePhase(cached)
+        setView('active')
+      } else {
+        setView('no-phase')
+      }
     }
   }, [user])
 
   useEffect(() => {
     loadPhase()
   }, [loadPhase])
+
+  useEffect(() => {
+    if (pendingOpenEdit && view === 'active' && activePhase) {
+      setEditModalOpen(true)
+      setPendingOpenEdit(false)
+    }
+  }, [pendingOpenEdit, view, activePhase])
 
   const proteinHint =
     user && latestTrend
@@ -260,6 +298,14 @@ function PhasePageContent() {
           cardio_default_incline_pct: cardioIncline,
         }
         localStore.savePhase(guestPhase)
+        savePhaseLocalExtras(guestPhase.id, {
+          goal_weight_kg: guestPhase.goal_weight_kg,
+          cardio_target_minutes: guestPhase.cardio_target_minutes,
+          cardio_default_speed_kph: guestPhase.cardio_default_speed_kph,
+          cardio_default_incline_pct: cardioIncline,
+        })
+        setCachedActivePhase(guestPhase, GUEST_USER_ID)
+        notifyTargetsUpdated()
         router.push('/dashboard')
         return
       }
@@ -288,7 +334,15 @@ function PhasePageContent() {
         cardio_default_incline_pct: cardioIncline,
       })
 
-      await pb.collection('phases').create(payload)
+      const createdPhase = (await pb.collection('phases').create(payload)) as Phase
+      savePhaseLocalExtras(createdPhase.id, {
+        goal_weight_kg: parseOpt(f.goal_weight_kg),
+        cardio_target_minutes: parseOpt(f.cardio_target_minutes),
+        cardio_default_speed_kph: parseOpt(f.cardio_default_speed_kph),
+        cardio_default_incline_pct: cardioIncline,
+      })
+      setCachedActivePhase(mergePhaseWithLocalExtras(createdPhase), userId)
+      notifyTargetsUpdated()
       router.push('/dashboard')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create phase')
@@ -316,6 +370,8 @@ function PhasePageContent() {
         activePhase.status = 'completed'
         activePhase.end_date = `${today} 00:00:00`
         localStore.savePhase(activePhase)
+        setCachedActivePhase(null, GUEST_USER_ID)
+        notifyTargetsUpdated()
         router.push('/dashboard')
         return
       }
@@ -324,6 +380,8 @@ function PhasePageContent() {
         status: 'completed',
         end_date: `${today} 00:00:00`,
       })
+      setCachedActivePhase(null, userId)
+      notifyTargetsUpdated()
 
       // Optionally log end body composition as a weight entry
       const endWeight = parseOpt(completeForm.end_weight_kg)
@@ -444,7 +502,7 @@ function PhasePageContent() {
   return (
     <main
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
-      className="max-w-lg mx-auto px-4 py-6 pb-24"
+      className="max-w-lg mx-auto px-4 py-6 pb-32"
     >
       <div className="mb-6">
         {view === 'history' || view === 'new-form' || view === 'completing' ? (
@@ -931,16 +989,47 @@ function PhasePageContent() {
       {/* ── ACTIVE PHASE VIEW ── */}
       {view === 'active' && activePhase && (
         <div className="flex flex-col gap-4">
+          {editModalOpen && (
+            <EditTargetsModal
+              mode="phase"
+              activePhase={activePhase}
+              standaloneTargets={null}
+              userId={pb.authStore.model?.id || user?.id}
+              isGuest={localStore.isGuestMode() || !pb.authStore.isValid}
+              onSaved={(updated, notice) => {
+                if (updated) setActivePhase(updated)
+                if (notice) {
+                  setEditNotice(notice)
+                  setTimeout(() => setEditNotice(null), 2600)
+                }
+              }}
+              onClose={() => setEditModalOpen(false)}
+            />
+          )}
+
+          {editNotice && (
+            <p
+              style={{
+                color: 'var(--accent)',
+                backgroundColor: 'var(--bg-card)',
+                border: '1px solid var(--border)',
+              }}
+              className="text-xs font-medium rounded-xl px-4 py-2.5"
+            >
+              {editNotice}
+            </p>
+          )}
+
           <div
             style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-            className="rounded-2xl px-5 py-4"
+            className="vm-card px-5 py-4"
           >
-            <div className="flex items-start justify-between">
-              <div>
-                <p style={{ color: 'var(--text-primary)' }} className="font-semibold text-lg">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p style={{ color: 'var(--text-primary)' }} className="font-semibold text-lg truncate">
                   {activePhase.name}
                 </p>
-                <div className="flex items-center gap-2 mt-1">
+                <div className="flex items-center flex-wrap gap-2 mt-1">
                   <span
                     className={`text-xs font-bold uppercase tracking-widest px-1.5 py-0.5 rounded border ${PHASE_TYPE_CLASSES[activePhase.phase_type]}`}
                   >
@@ -949,8 +1038,25 @@ function PhasePageContent() {
                   <span style={{ color: 'var(--text-muted)' }} className="text-xs">
                     {daysActive} day{daysActive !== 1 ? 's' : ''}
                   </span>
+                  {activePhase.goal_weight_kg != null && (
+                    <span style={{ color: 'var(--text-muted)' }} className="text-xs tabular-nums">
+                      · Goal {activePhase.goal_weight_kg} kg
+                    </span>
+                  )}
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setEditModalOpen(true)}
+                style={{
+                  backgroundColor: 'var(--bg-secondary)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--accent)',
+                }}
+                className="rounded-lg px-3 py-1.5 text-xs font-semibold shrink-0 active:opacity-75"
+              >
+                ✎ Edit Phase
+              </button>
             </div>
           </div>
 
@@ -960,14 +1066,24 @@ function PhasePageContent() {
           {/* Training targets */}
           <div
             style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-            className="rounded-2xl px-5 py-4"
+            className="vm-card px-5 py-4"
           >
-            <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-semibold mb-3">
-              Training Day
-            </p>
+            <div className="flex items-center justify-between mb-3">
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-semibold">
+                Training Day
+              </p>
+              <button
+                type="button"
+                onClick={() => setEditModalOpen(true)}
+                style={{ color: 'var(--accent)' }}
+                className="text-xs font-semibold"
+              >
+                ✎ Edit
+              </button>
+            </div>
             <div className="flex gap-6">
               <div>
-                <p style={{ color: 'var(--accent)' }} className="text-2xl font-bold tabular-nums">
+                <p style={{ color: 'var(--macro-protein)' }} className="text-2xl font-bold tabular-nums">
                   {activePhase.train_protein_g}
                   <span className="text-sm font-normal ml-1">g P</span>
                 </p>
@@ -984,14 +1100,24 @@ function PhasePageContent() {
           {/* Rest targets */}
           <div
             style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-            className="rounded-2xl px-5 py-4"
+            className="vm-card px-5 py-4"
           >
-            <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-semibold mb-3">
-              Rest Day
-            </p>
+            <div className="flex items-center justify-between mb-3">
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-semibold">
+                Rest Day
+              </p>
+              <button
+                type="button"
+                onClick={() => setEditModalOpen(true)}
+                style={{ color: 'var(--accent)' }}
+                className="text-xs font-semibold"
+              >
+                ✎ Edit
+              </button>
+            </div>
             <div className="flex gap-6">
               <div>
-                <p style={{ color: 'var(--accent)' }} className="text-2xl font-bold tabular-nums">
+                <p style={{ color: 'var(--macro-protein)' }} className="text-2xl font-bold tabular-nums">
                   {activePhase.rest_protein_g}
                   <span className="text-sm font-normal ml-1">g P</span>
                 </p>

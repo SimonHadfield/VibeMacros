@@ -5,11 +5,20 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/hooks/useAuth'
 import { usePhase } from '@/hooks/usePhase'
-import { pb, formatMealLogPayload, buildFoodSearchFilter, localStore, GUEST_USER_ID } from '@/lib/pocketbase'
-import type { FoodItem, MealLog } from '@/lib/pocketbase'
+import {
+  pb,
+  formatMealLogPayload,
+  formatPocketBaseError,
+  createRecordAllowingZeroMacros,
+  buildFoodSearchFilter,
+  localStore,
+  fetchMealsWithCache,
+  GUEST_USER_ID,
+} from '@/lib/pocketbase'
+import type { FoodItem, MealLog, Phase, PinnedFood, ServingPreset } from '@/lib/pocketbase'
 import { getPersistedCountry } from '@/lib/theme'
-import { scaleMacros } from '@/lib/macros'
-import type { MacroTotals } from '@/lib/macros'
+import { calcMacroProgress, scaleMacros, selectDayTargets } from '@/lib/macros'
+import type { MacroTotals, PhaseTargets } from '@/lib/macros'
 import {
   fetchProductByBarcode,
   searchOpenFoodFacts,
@@ -18,12 +27,27 @@ import {
   getRecentCachedOffFoods,
   type ExternalFoodItem,
 } from '@/lib/open-food-facts'
+import {
+  getFoodKey,
+  getPinnedFoods,
+  togglePinnedFood,
+  getServingPresets,
+  getAllServingPresets,
+  addServingPreset,
+  removeServingPreset,
+} from '@/lib/food-favorites'
+import { parseSmartMealText, type ParsedMealEntry } from '@/lib/smart-text-parser'
 import { BarcodeScanner } from '@/components/barcode-scanner'
+import {
+  NutritionLabelScanner,
+  type NutritionLabelApplyPayload,
+} from '@/components/nutrition-label-scanner'
+import { RecipeManager } from '@/components/recipe-manager'
 
 // ---------------------------------------------------------------------------
-// Types
+// Types & helpers
 // ---------------------------------------------------------------------------
-type Mode = 'search' | 'scan' | 'recent' | 'quick_add'
+type Mode = 'search' | 'recent' | 'recipes' | 'smart' | 'quick_add'
 
 export type UnifiedFoodItem = {
   id?: string
@@ -43,6 +67,7 @@ export type UnifiedFoodItem = {
 const MEAL_SLOTS: MealLog['meal_slot'][] = [
   'breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout',
 ]
+
 const MEAL_SLOT_LABELS: Record<MealLog['meal_slot'], string> = {
   breakfast:    'Breakfast',
   lunch:        'Lunch',
@@ -52,6 +77,10 @@ const MEAL_SLOT_LABELS: Record<MealLog['meal_slot'], string> = {
   post_workout: 'Post-Workout',
 }
 
+function isMealSlot(v: string | null): v is MealLog['meal_slot'] {
+  return v !== null && MEAL_SLOTS.includes(v as MealLog['meal_slot'])
+}
+
 function todayDateString(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -59,11 +88,28 @@ function todayDateString(): string {
 
 function defaultMealSlot(): MealLog['meal_slot'] {
   const total = new Date().getHours() * 60 + new Date().getMinutes()
-  if (total >= 300 && total <= 630)  return 'breakfast'  // 05:00–10:30
-  if (total >= 631 && total <= 840)  return 'lunch'       // 10:31–14:00
-  if (total >= 841 && total <= 1080) return 'snack'       // 14:01–18:00
-  if (total >= 1081 && total <= 1260) return 'dinner'     // 18:01–21:00
+  if (total >= 300 && total <= 630)   return 'breakfast'
+  if (total >= 631 && total <= 840)   return 'lunch'
+  if (total >= 841 && total <= 1080)  return 'snack'
+  if (total >= 1081 && total <= 1260) return 'dinner'
   return 'snack'
+}
+
+function phaseToTargets(phase: Phase): PhaseTargets {
+  return {
+    training: {
+      calories:  phase.train_calories,
+      protein_g: phase.train_protein_g,
+      carbs_g:   phase.train_carbs_g ?? null,
+      fat_g:     phase.train_fat_g   ?? null,
+    },
+    rest: {
+      calories:  phase.rest_calories,
+      protein_g: phase.rest_protein_g,
+      carbs_g:   phase.rest_carbs_g ?? null,
+      fat_g:     phase.rest_fat_g   ?? null,
+    },
+  }
 }
 
 function foodToScaleInput(food: UnifiedFoodItem) {
@@ -86,14 +132,14 @@ function MacroPreview({ macros }: MacroPreviewProps) {
   return (
     <div className="grid grid-cols-4 gap-2 mt-3">
       {[
-        { label: 'Protein', value: `${Math.round(macros.protein_g)}g`, accent: true },
+        { label: 'Protein', value: `${Math.round(macros.protein_g * 10) / 10}g`, accent: true },
         { label: 'Calories', value: String(Math.round(macros.calories)), accent: false },
-        { label: 'Carbs', value: `${Math.round(macros.carbs_g)}g`, accent: false },
-        { label: 'Fat', value: `${Math.round(macros.fat_g)}g`, accent: false },
+        { label: 'Carbs', value: `${Math.round(macros.carbs_g * 10) / 10}g`, accent: false },
+        { label: 'Fat', value: `${Math.round(macros.fat_g * 10) / 10}g`, accent: false },
       ].map(({ label, value, accent }) => (
         <div key={label} className="text-center">
           <p
-            style={{ color: accent ? 'var(--accent)' : 'var(--text-primary)' }}
+            style={{ color: accent ? 'var(--macro-protein)' : 'var(--text-primary)' }}
             className={`font-bold tabular-nums ${accent ? 'text-lg' : 'text-base'}`}
           >
             {value}
@@ -109,19 +155,54 @@ function MacroPreview({ macros }: MacroPreviewProps) {
 
 interface ServingPanelProps {
   food: UnifiedFoodItem
+  defaultSlot: MealLog['meal_slot']
   onLog: (food: UnifiedFoodItem, grams: number, slot: MealLog['meal_slot']) => Promise<void>
   isLogging: boolean
 }
-function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
+function ServingPanel({ food, defaultSlot, onLog, isLogging }: ServingPanelProps) {
+  const foodKey = getFoodKey(food)
   const [grams, setGrams] = useState(String(food.default_serving_g ?? 100))
-  const [slot, setSlot] = useState<MealLog['meal_slot']>(defaultMealSlot())
+  const [slot, setSlot] = useState<MealLog['meal_slot']>(defaultSlot)
+  const [presets, setPresets] = useState<ServingPreset[]>([])
+  const [addingPreset, setAddingPreset] = useState(false)
+  const [presetLabel, setPresetLabel] = useState('')
+  const [presetGrams, setPresetGrams] = useState('')
   const slotRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setGrams(String(food.default_serving_g ?? 100))
+    setPresets(getServingPresets(foodKey))
+    setAddingPreset(false)
+    setPresetLabel('')
+    setPresetGrams('')
+  }, [foodKey, food.default_serving_g])
+
+  useEffect(() => {
+    setSlot(defaultSlot)
+  }, [defaultSlot])
 
   const parsedGrams = parseFloat(grams)
   const gramsValid = !isNaN(parsedGrams) && parsedGrams > 0
-  const preview = gramsValid
-    ? scaleMacros(foodToScaleInput(food), parsedGrams)
-    : null
+  const preview = gramsValid ? scaleMacros(foodToScaleInput(food), parsedGrams) : null
+
+  function handleAddPreset() {
+    const g = parseFloat(presetGrams)
+    if (!presetLabel.trim() || isNaN(g) || g <= 0) return
+    const next = addServingPreset(foodKey, presetLabel.trim(), g)
+    setPresets(next)
+    setPresetLabel('')
+    setPresetGrams('')
+    setAddingPreset(false)
+  }
+
+  function handleRemovePreset(id: string) {
+    setPresets(removeServingPreset(foodKey, id))
+  }
+
+  const hasDefaultServingChip =
+    typeof food.default_serving_g === 'number' &&
+    food.default_serving_g > 0 &&
+    food.default_serving_g !== 100
 
   return (
     <div
@@ -140,7 +221,7 @@ function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
           )}
         </div>
         {food.source === 'open_food_facts' && (
-          <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 shrink-0">
+          <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500 border border-amber-500/30 shrink-0">
             Open Food Facts
           </span>
         )}
@@ -153,7 +234,7 @@ function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
       )}
 
       {/* Grams input */}
-      <div className="flex items-center gap-3 mb-3 mt-2">
+      <div className="flex items-center gap-3 mb-2.5 mt-2">
         <input
           type="number"
           inputMode="decimal"
@@ -173,6 +254,120 @@ function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
         </span>
       </div>
 
+      {/* Serving preset chips */}
+      <div className="flex flex-wrap items-center gap-1.5 mb-2">
+        <button
+          type="button"
+          onClick={() => setGrams('100')}
+          style={{
+            backgroundColor: grams === '100' ? 'var(--accent)' : 'var(--bg-card)',
+            border: `1px solid ${grams === '100' ? 'var(--accent)' : 'var(--border)'}`,
+            color: grams === '100' ? '#fff' : 'var(--text-muted)',
+          }}
+          className="rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums"
+        >
+          100g
+        </button>
+
+        {hasDefaultServingChip && (
+          <button
+            type="button"
+            onClick={() => setGrams(String(food.default_serving_g))}
+            style={{
+              backgroundColor: grams === String(food.default_serving_g) ? 'var(--accent)' : 'var(--bg-card)',
+              border: `1px solid ${grams === String(food.default_serving_g) ? 'var(--accent)' : 'var(--border)'}`,
+              color: grams === String(food.default_serving_g) ? '#fff' : 'var(--text-muted)',
+            }}
+            className="rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums"
+          >
+            Serving ({food.default_serving_g}g)
+          </button>
+        )}
+
+        {presets.map((p) => {
+          const active = parseFloat(grams) === p.grams
+          return (
+            <span
+              key={p.id}
+              style={{
+                backgroundColor: active ? 'var(--accent)' : 'var(--bg-card)',
+                border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+                color: active ? '#fff' : 'var(--text-primary)',
+              }}
+              className="inline-flex items-center rounded-full text-[11px] font-medium overflow-hidden"
+            >
+              <button
+                type="button"
+                onClick={() => setGrams(String(p.grams))}
+                className="pl-2.5 pr-1.5 py-1 tabular-nums"
+              >
+                {p.label} ({p.grams}g)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRemovePreset(p.id)}
+                className="pr-2 pl-0.5 py-1 opacity-70 hover:opacity-100"
+                aria-label={`Remove preset ${p.label}`}
+              >
+                ×
+              </button>
+            </span>
+          )
+        })}
+
+        <button
+          type="button"
+          onClick={() => setAddingPreset((v) => !v)}
+          style={{
+            border: '1px dashed var(--border)',
+            color: 'var(--accent)',
+          }}
+          className="rounded-full px-2.5 py-1 text-[11px] font-semibold"
+        >
+          {addingPreset ? 'Cancel' : '+ Preset'}
+        </button>
+      </div>
+
+      {addingPreset && (
+        <div className="flex items-center gap-2 mb-3">
+          <input
+            type="text"
+            value={presetLabel}
+            onChange={(e) => setPresetLabel(e.target.value)}
+            placeholder="e.g. 1 scoop"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-primary)',
+            }}
+            className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+          />
+          <input
+            type="number"
+            inputMode="decimal"
+            step="0.1"
+            min="0"
+            value={presetGrams}
+            onChange={(e) => setPresetGrams(e.target.value)}
+            placeholder="g"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-primary)',
+            }}
+            className="w-16 rounded-lg px-2 py-1.5 text-xs text-center outline-none tabular-nums"
+          />
+          <button
+            type="button"
+            onClick={handleAddPreset}
+            style={{ backgroundColor: 'var(--accent)' }}
+            className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white shrink-0"
+          >
+            Save
+          </button>
+        </div>
+      )}
+
       {preview && <MacroPreview macros={preview} />}
 
       {/* Meal slot selector */}
@@ -180,6 +375,7 @@ function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
         {MEAL_SLOTS.map((s) => (
           <button
             key={s}
+            type="button"
             onClick={() => setSlot(s)}
             style={
               slot === s
@@ -195,13 +391,14 @@ function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
 
       {/* Log button */}
       <button
+        type="button"
         onClick={() => gramsValid && onLog(food, parsedGrams, slot)}
         disabled={isLogging || !gramsValid}
         style={{
           backgroundColor: 'var(--accent)',
           opacity: isLogging || !gramsValid ? 0.5 : 1,
         }}
-        className="w-full rounded-xl py-3.5 text-sm font-semibold text-white mt-4 transition-opacity"
+        className="vm-btn w-full py-3.5 text-sm font-semibold text-white mt-4 transition-opacity"
       >
         {isLogging ? 'Logging…' : 'Log It'}
       </button>
@@ -212,26 +409,32 @@ function ServingPanel({ food, onLog, isLogging }: ServingPanelProps) {
 interface FoodListItemProps {
   food: UnifiedFoodItem
   isSelected: boolean
+  isPinned: boolean
   onSelect: (food: UnifiedFoodItem) => void
+  onTogglePin: (food: UnifiedFoodItem) => void
 }
-function FoodListItem({ food, isSelected, onSelect }: FoodListItemProps) {
+function FoodListItem({ food, isSelected, isPinned, onSelect, onTogglePin }: FoodListItemProps) {
   return (
-    <button
-      onClick={() => onSelect(food)}
+    <div
       style={{
         backgroundColor: isSelected ? 'var(--bg-secondary)' : 'var(--bg-card)',
         border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border)'}`,
+        borderRadius: 'var(--card-radius)',
       }}
-      className="w-full rounded-xl px-4 py-3 text-left transition-colors"
+      className="w-full px-3.5 py-3 flex items-center gap-2 transition-colors"
     >
-      <div className="flex items-center justify-between">
+      <button
+        type="button"
+        onClick={() => onSelect(food)}
+        className="flex-1 min-w-0 flex items-center justify-between text-left"
+      >
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium truncate">
               {food.name}
             </p>
             {food.source === 'open_food_facts' && (
-              <span className="text-[9px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
+              <span className="text-[9px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/20 shrink-0">
                 OFF
               </span>
             )}
@@ -243,15 +446,29 @@ function FoodListItem({ food, isSelected, onSelect }: FoodListItemProps) {
           )}
         </div>
         <div className="text-right shrink-0 ml-3">
-          <p style={{ color: 'var(--accent)' }} className="text-sm font-semibold tabular-nums">
+          <p style={{ color: 'var(--macro-protein)' }} className="text-sm font-semibold tabular-nums">
             {food.protein_per_100g}g P
           </p>
           <p style={{ color: 'var(--text-muted)' }} className="text-xs tabular-nums">
             {food.calories_per_100g} kcal /100g
           </p>
         </div>
-      </div>
-    </button>
+      </button>
+
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation()
+          onTogglePin(food)
+        }}
+        style={{ color: isPinned ? '#F59E0B' : 'var(--text-muted)' }}
+        className="w-8 h-8 rounded-lg flex items-center justify-center text-base shrink-0 active:opacity-70"
+        aria-label={isPinned ? `Unpin ${food.name}` : `Pin ${food.name}`}
+        title={isPinned ? 'Unpin favorite' : 'Pin favorite'}
+      >
+        {isPinned ? '★' : '☆'}
+      </button>
+    </div>
   )
 }
 
@@ -261,12 +478,21 @@ function FoodListItem({ food, isSelected, onSelect }: FoodListItemProps) {
 export default function MealLogPage() {
   const router = useRouter()
   const { user } = useAuth()
-  const { activePhase, isTrainingDay } = usePhase()
+
+  const [targetDate, setTargetDate] = useState<string>(() => todayDateString())
+  const [initialSlot, setInitialSlot] = useState<MealLog['meal_slot']>(() => defaultMealSlot())
+  const { activePhase, resolvedTargets, isTrainingDay } = usePhase(targetDate)
 
   const [mode, setMode] = useState<Mode>('search')
   const [selectedFood, setSelectedFood] = useState<UnifiedFoodItem | null>(null)
   const [isLogging, setIsLogging] = useState(false)
   const [logError, setLogError] = useState<string | null>(null)
+
+  // Persistent remaining header pill state
+  const [dayLogs, setDayLogs] = useState<MealLog[]>([])
+
+  // Pinned favorites state
+  const [pinnedFoods, setPinnedFoods] = useState<PinnedFood[]>([])
 
   // ── SEARCH STATE ──
   const [query, setQuery] = useState('')
@@ -276,10 +502,12 @@ export default function MealLogPage() {
   const [hasSearched, setHasSearched] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
-  // ── SCANNER STATE ──
+  // ── SCANNER & OCR STATE ──
   const [showScanner, setShowScanner] = useState(false)
+  const [showLabelScanner, setShowLabelScanner] = useState(false)
   const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false)
   const [scannerNotification, setScannerNotification] = useState<string | null>(null)
+  const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null)
 
   // ── RECENT / CACHED STATE ──
   const [recentFoods, setRecentFoods] = useState<FoodItem[]>([])
@@ -293,10 +521,35 @@ export default function MealLogPage() {
   const [qaCarbs, setQaCarbs]       = useState('')
   const [qaFat, setQaFat]           = useState('')
   const [qaGrams, setQaGrams]       = useState('')
-  const [qaSlot, setQaSlot]         = useState<MealLog['meal_slot']>(defaultMealSlot())
+  const [qaSlot, setQaSlot]         = useState<MealLog['meal_slot']>(() => defaultMealSlot())
   const [qaBarcode, setQaBarcode]   = useState<string | undefined>()
   const [qaSubmitting, setQaSubmitting] = useState(false)
   const [qaError, setQaError]       = useState<string | null>(null)
+
+  // ── SMART TEXT STATE ──
+  const [smartText, setSmartText] = useState('')
+  const [smartItems, setSmartItems] = useState<ParsedMealEntry[]>([])
+  const [smartSlot, setSmartSlot] = useState<MealLog['meal_slot']>(() => defaultMealSlot())
+  const [smartSource, setSmartSource] = useState<'llm' | 'local' | null>(null)
+  const [smartWarning, setSmartWarning] = useState<string | null>(null)
+  const [isParsingSmart, setIsParsingSmart] = useState(false)
+  const [isLoggingSmart, setIsLoggingSmart] = useState(false)
+
+  // Parse ?slot= and ?date= from URL without useSearchParams (static export safe)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const d = params.get('date')
+    if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      setTargetDate(d)
+    }
+    const s = params.get('slot')
+    if (isMealSlot(s)) {
+      setInitialSlot(s)
+      setQaSlot(s)
+      setSmartSlot(s)
+    }
+  }, [])
 
   // Auto-focus search input on mount
   useEffect(() => {
@@ -305,10 +558,38 @@ export default function MealLogPage() {
     }
   }, [mode])
 
-  // Load locally cached OFF barcode foods on mount for offline quick-reuse
+  // Load locally cached OFF foods and pinned favorites on mount
   useEffect(() => {
-    setCachedFoods(getRecentCachedOffFoods(10))
+    setCachedFoods(getRecentCachedOffFoods(15))
+    setPinnedFoods(getPinnedFoods())
   }, [])
+
+  // Load targetDate meals for the persistent "Remaining" header pill
+  useEffect(() => {
+    if (!user) return
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    if (isGuest) {
+      const logs = localStore
+        .getMealLogs()
+        .filter((l) => l.date.slice(0, 10) === targetDate.slice(0, 10))
+      setDayLogs(logs)
+      return
+    }
+    const start = `${targetDate} 00:00:00`
+    const end = `${targetDate} 23:59:59`
+    fetchMealsWithCache(targetDate, user.id, async () => {
+      const res = await pb.collection('meal_logs').getList(1, 200, {
+        filter: pb.filter('user = {:userId} && date >= {:start} && date <= {:end}', {
+          userId: user.id,
+          start,
+          end,
+        }),
+      })
+      return res.items as MealLog[]
+    })
+      .then(({ meals }) => setDayLogs(meals))
+      .catch(() => {})
+  }, [user, targetDate])
 
   // Switch to recent mode on open if recent foods exist
   useEffect(() => {
@@ -371,8 +652,27 @@ export default function MealLogPage() {
     return () => { cancelled = true }
   }, [user, recentLoaded, mode, query])
 
+  const pinnedKeys = new Set(pinnedFoods.map((p) => p.key))
+
+  const handleTogglePin = (food: UnifiedFoodItem) => {
+    const res = togglePinnedFood({
+      id: food.id,
+      name: food.name,
+      brand: food.brand,
+      calories_per_100g: food.calories_per_100g,
+      protein_per_100g: food.protein_per_100g,
+      carbs_per_100g: food.carbs_per_100g,
+      fat_per_100g: food.fat_per_100g,
+      fibre_per_100g: food.fibre_per_100g,
+      default_serving_g: food.default_serving_g,
+      serving_label: food.serving_label,
+      source: food.source,
+      barcode: food.barcode,
+    })
+    setPinnedFoods(res.list)
+  }
+
   // Explicit submit-driven hybrid search (Local PocketBase + Open Food Facts)
-  // Avoids search-as-you-type requests to protect the Open Food Facts API.
   const executeSearch = useCallback(
     async (rawQuery: string) => {
       const cleanQuery = rawQuery.trim()
@@ -391,7 +691,6 @@ export default function MealLogPage() {
       try {
         const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
 
-        // 1. Search local PocketBase library (or guest local food items)
         const localPromise = isGuest
           ? Promise.resolve(
               localStore
@@ -411,7 +710,6 @@ export default function MealLogPage() {
               .then((res) => res.items as FoodItem[])
               .catch(() => [] as FoodItem[])
 
-        // 2. Search Open Food Facts if query is at least 2 characters (cache-first)
         const countryCode = getPersistedCountry() || user.country || 'UK'
         const offPromise =
           cleanQuery.length >= 2
@@ -421,10 +719,8 @@ export default function MealLogPage() {
         const [localRes, offRes] = await Promise.all([localPromise, offPromise])
 
         setLocalResults(localRes)
-        // Filter out Open Food Facts items if already present in local results by name/barcode
         const localNames = new Set(localRes.map((f) => f.name.toLowerCase().trim()))
-        const filteredOff = offRes.filter((item) => !localNames.has(item.name.toLowerCase().trim()))
-        setOffResults(filteredOff)
+        setOffResults(offRes.filter((item) => !localNames.has(item.name.toLowerCase().trim())))
       } catch {
         setLocalResults([])
         setOffResults([])
@@ -441,16 +737,12 @@ export default function MealLogPage() {
     executeSearch(query)
   }
 
-  // Handle Mode changes
   const handleModeChange = (m: Mode) => {
-    if (m === 'scan') {
-      setShowScanner(true)
-      return
-    }
     setMode(m)
     setSelectedFood(null)
     setLogError(null)
     setScannerNotification(null)
+    setNotFoundBarcode(null)
   }
 
   const handleSelectFood = (food: UnifiedFoodItem) => {
@@ -462,12 +754,12 @@ export default function MealLogPage() {
     setLogError(null)
   }
 
-  // ── Log a food item (Local or Open Food Facts with Auto-Caching) ──
+  // ── Log a food item (reusable by Search, Recent, Pinned, Recipes) ──
   const handleLogFood = useCallback(
     async (food: UnifiedFoodItem, grams: number, slot: MealLog['meal_slot']) => {
       const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
       const currentUserId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
-      if (!isGuest && (!currentUserId || !pb.authStore.isValid)) {
+      if (!isGuest && (!currentUserId || currentUserId === GUEST_USER_ID || !pb.authStore.isValid)) {
         setLogError('Session expired. Please log in again.')
         return
       }
@@ -475,7 +767,6 @@ export default function MealLogPage() {
       setLogError(null)
 
       try {
-        // Persist barcoded foods in the device OFF cache so they never need re-fetching
         if (food.barcode) {
           cacheBarcodeProduct(food.barcode, {
             name: food.name.trim(),
@@ -490,16 +781,16 @@ export default function MealLogPage() {
             barcode: food.barcode,
             source: 'open_food_facts',
           })
-          setCachedFoods(getRecentCachedOffFoods(10))
+          setCachedFoods(getRecentCachedOffFoods(15))
         }
 
         let foodItemId = food.id
+        const macros = scaleMacros(foodToScaleInput(food), grams)
 
         if (isGuest) {
-          const macros = scaleMacros(foodToScaleInput(food), grams)
           if (!foodItemId) {
             const guestFood: FoodItem = {
-              id: `guest-food-${Date.now()}`,
+              id: `guest-food-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
               collectionId: 'food_items',
               collectionName: 'food_items',
               created: new Date().toISOString(),
@@ -521,8 +812,8 @@ export default function MealLogPage() {
             foodItemId = guestFood.id
           }
 
-          const guestMealLog: MealLog = {
-            id: `guest-meal-${Date.now()}`,
+          localStore.saveMealLog({
+            id: `guest-meal-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
             collectionId: 'meal_logs',
             collectionName: 'meal_logs',
             created: new Date().toISOString(),
@@ -530,7 +821,7 @@ export default function MealLogPage() {
             user: GUEST_USER_ID,
             phase: activePhase?.id,
             food_item: foodItemId,
-            date: `${todayDateString()} 00:00:00`,
+            date: `${targetDate} 00:00:00`,
             meal_slot: slot,
             amount_g: grams,
             calories: macros.calories,
@@ -549,31 +840,24 @@ export default function MealLogPage() {
                 fat_per_100g: food.fat_per_100g ?? 0,
               } as FoodItem,
             },
-          }
-          localStore.saveMealLog(guestMealLog)
+          })
           router.push('/dashboard')
           return
         }
 
-        // If from Open Food Facts and not yet saved in PocketBase, cache it now
         if (!foodItemId) {
-          // Check if it was already saved previously with this barcode
           if (food.barcode) {
             try {
               const existing = await pb.collection('food_items').getList(1, 1, {
                 filter: pb.filter('barcode = {:barcode}', { barcode: food.barcode }),
               })
-              if (existing.items.length > 0) {
-                foodItemId = existing.items[0].id
-              }
+              if (existing.items.length > 0) foodItemId = existing.items[0].id
             } catch {
-              // Ignore lookup error and proceed to create
+              // Proceed to create
             }
           }
-
-          // If still no ID, create in PocketBase
           if (!foodItemId) {
-            const created = await pb.collection('food_items').create({
+            const created = await createRecordAllowingZeroMacros<{ id: string }>('food_items', {
               created_by: currentUserId,
               name: food.name.trim(),
               brand: food.brand?.trim() || undefined,
@@ -591,13 +875,11 @@ export default function MealLogPage() {
           }
         }
 
-        const macros = scaleMacros(foodToScaleInput(food), grams)
-
         const payload = formatMealLogPayload({
-          user: currentUserId,
+          user: currentUserId!,
           phase: activePhase?.id,
           food_item: foodItemId,
-          date: `${todayDateString()} 00:00:00`,
+          date: `${targetDate} 00:00:00`,
           meal_slot: slot,
           amount_g: grams,
           calories: macros.calories,
@@ -607,7 +889,7 @@ export default function MealLogPage() {
           is_training_day: isTrainingDay,
         })
 
-        const createdMeal = (await pb.collection('meal_logs').create(payload)) as MealLog
+        const createdMeal = await createRecordAllowingZeroMacros<MealLog>('meal_logs', payload)
         localStore.upsertCachedMeal(
           {
             ...createdMeal,
@@ -628,23 +910,23 @@ export default function MealLogPage() {
 
         router.push('/dashboard')
       } catch (err) {
-        setLogError(err instanceof Error ? err.message : 'Failed to log meal')
+        setLogError(formatPocketBaseError(err, 'Failed to log meal'))
       } finally {
         setIsLogging(false)
       }
     },
-    [user, activePhase, isTrainingDay, router]
+    [user, activePhase, isTrainingDay, targetDate, router]
   )
 
   // ── Barcode Detection Handler ──
   const handleBarcodeScanned = async (barcode: string) => {
     setIsLookingUpBarcode(true)
     setScannerNotification(null)
+    setNotFoundBarcode(null)
 
     try {
       const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
 
-      // 1. Check local food library first (guest localStore or PocketBase)
       if (isGuest) {
         const guestMatch = localStore.getFoodItems().find((f) => f.barcode === barcode)
         if (guestMatch) {
@@ -659,7 +941,6 @@ export default function MealLogPage() {
           const localMatch = await pb.collection('food_items').getList(1, 1, {
             filter: pb.filter('barcode = {:barcode}', { barcode }),
           })
-
           if (localMatch.items.length > 0) {
             const item = localMatch.items[0] as FoodItem
             setSelectedFood(item)
@@ -669,11 +950,10 @@ export default function MealLogPage() {
             return
           }
         } catch {
-          // Local lookup failed or user unauthenticated — fallback to device cache / Open Food Facts
+          // Fallback to cache / OFF
         }
       }
 
-      // 2. Check persistent device localStorage cache (zero network calls)
       const cachedProduct = getCachedBarcodeProduct(barcode)
       if (cachedProduct) {
         setSelectedFood(cachedProduct)
@@ -683,10 +963,9 @@ export default function MealLogPage() {
         return
       }
 
-      // 3. Query Open Food Facts API (automatically caches status === 1 results)
       const offProduct = await fetchProductByBarcode(barcode)
       if (offProduct) {
-        setCachedFoods(getRecentCachedOffFoods(10))
+        setCachedFoods(getRecentCachedOffFoods(15))
         setSelectedFood(offProduct)
         setShowScanner(false)
         setMode('search')
@@ -694,11 +973,12 @@ export default function MealLogPage() {
         return
       }
 
-      // 4. Not found anywhere -> prompt Quick Add with barcode attached
+      // Not found anywhere -> prompt Quick Add + Scan Nutrition Label fallback
       setShowScanner(false)
       setMode('quick_add')
       setQaBarcode(barcode)
-      setScannerNotification(`Barcode ${barcode} not found in database. You can quick-add it below.`)
+      setNotFoundBarcode(barcode)
+      setScannerNotification(`Barcode ${barcode} not found. Quick-add it below or scan its nutrition label.`)
     } catch (err) {
       setShowScanner(false)
       setScannerNotification(`Error searching for barcode: ${err instanceof Error ? err.message : 'Lookup failed'}`)
@@ -707,24 +987,46 @@ export default function MealLogPage() {
     }
   }
 
+  // ── Apply OCR Nutrition Label result into Quick Add ──
+  const handleApplyNutritionLabel = (payload: NutritionLabelApplyPayload) => {
+    setQaCalories(payload.calories)
+    setQaProtein(payload.protein_g)
+    setQaCarbs(payload.carbs_g)
+    setQaFat(payload.fat_g)
+    setQaGrams(payload.serving_g)
+    setShowLabelScanner(false)
+    setMode('quick_add')
+    setScannerNotification(
+      payload.basis === 'per_serving'
+        ? `Nutrition label loaded (per ${payload.serving_g}g serving) — review and tap Log It.`
+        : 'Nutrition label loaded (per 100g) — review and tap Log It.'
+    )
+  }
+
   // ── Quick Add submit ──
   const handleQuickAdd = async () => {
     const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
     const currentUserId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
-    if (!isGuest && (!currentUserId || !pb.authStore.isValid)) {
+    if (!isGuest && (!currentUserId || currentUserId === GUEST_USER_ID || !pb.authStore.isValid)) {
       setQaError('Session expired. Please log in again.')
       return
     }
     if (!qaName.trim()) { setQaError('Name is required'); return }
-    if (!qaCalories || !qaProtein) { setQaError('Calories and protein are required'); return }
+    if (qaCalories.trim() === '') { setQaError('Calories are required'); return }
 
     const grams = qaGrams.trim() ? parseFloat(qaGrams) : 100
     const calories = parseFloat(qaCalories)
-    const protein  = parseFloat(qaProtein)
+    const protein  = qaProtein.trim() ? parseFloat(qaProtein) : 0
     const carbs    = qaCarbs.trim() ? parseFloat(qaCarbs) : 0
     const fat      = qaFat.trim()   ? parseFloat(qaFat)   : 0
 
-    if (isNaN(calories) || isNaN(protein) || isNaN(grams) || grams <= 0) {
+    if (
+      isNaN(calories) || calories < 0 ||
+      isNaN(protein) || protein < 0 ||
+      isNaN(carbs) || carbs < 0 ||
+      isNaN(fat) || fat < 0 ||
+      isNaN(grams) || grams <= 0
+    ) {
       setQaError('Please enter valid numbers')
       return
     }
@@ -754,7 +1056,7 @@ export default function MealLogPage() {
         }
         localStore.saveFoodItem(guestFood)
 
-        const guestMealLog: MealLog = {
+        localStore.saveMealLog({
           id: `guest-meal-qa-${Date.now()}`,
           collectionId: 'meal_logs',
           collectionName: 'meal_logs',
@@ -764,7 +1066,7 @@ export default function MealLogPage() {
           phase: activePhase?.id,
           food_item: guestFood.id,
           quick_add_name: qaName.trim(),
-          date: `${todayDateString()} 00:00:00`,
+          date: `${targetDate} 00:00:00`,
           meal_slot: qaSlot,
           amount_g: grams,
           calories,
@@ -772,16 +1074,13 @@ export default function MealLogPage() {
           carbs_g: carbs,
           fat_g: fat,
           is_training_day: isTrainingDay,
-          expand: {
-            food_item: guestFood,
-          },
-        }
-        localStore.saveMealLog(guestMealLog)
+          expand: { food_item: guestFood },
+        })
         router.push('/dashboard')
         return
       }
 
-      const foodItem = await pb.collection('food_items').create({
+      const foodItem = await createRecordAllowingZeroMacros<FoodItem>('food_items', {
         created_by: currentUserId,
         name: qaName.trim(),
         calories_per_100g: Math.round(calories * factor * 10) / 10,
@@ -794,11 +1093,11 @@ export default function MealLogPage() {
       })
 
       const payload = formatMealLogPayload({
-        user: currentUserId,
+        user: currentUserId!,
         phase: activePhase?.id,
         food_item: foodItem.id,
         quick_add_name: qaName.trim(),
-        date: `${todayDateString()} 00:00:00`,
+        date: `${targetDate} 00:00:00`,
         meal_slot: qaSlot,
         amount_g: grams,
         calories,
@@ -808,29 +1107,172 @@ export default function MealLogPage() {
         is_training_day: isTrainingDay,
       })
 
-      const createdMeal = (await pb.collection('meal_logs').create(payload)) as MealLog
+      const createdMeal = await createRecordAllowingZeroMacros<MealLog>('meal_logs', payload)
       localStore.upsertCachedMeal(
         {
           ...createdMeal,
-          expand: {
-            food_item: foodItem as unknown as FoodItem,
-          },
+          expand: { food_item: foodItem },
         },
         currentUserId
       )
 
       router.push('/dashboard')
     } catch (err) {
-      setQaError(err instanceof Error ? err.message : 'Failed to log meal')
+      setQaError(formatPocketBaseError(err, 'Failed to log meal'))
     } finally {
       setQaSubmitting(false)
     }
   }
 
+  // ── Smart Text handlers ──
+  const handleParseSmartText = async () => {
+    if (!smartText.trim()) return
+    setIsParsingSmart(true)
+    setSmartWarning(null)
+    try {
+      const result = await parseSmartMealText(smartText, {
+        context: {
+          pinnedFoods,
+          cachedFoods,
+          savedFoods: localStore.getFoodItems(),
+          servingPresets: getAllServingPresets(),
+        },
+      })
+      setSmartItems(result.items)
+      setSmartSource(result.source)
+      setSmartWarning(result.warning ?? null)
+    } finally {
+      setIsParsingSmart(false)
+    }
+  }
+
+  const updateSmartItemGrams = (id: string, gramsStr: string) => {
+    const g = parseFloat(gramsStr)
+    setSmartItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item
+        if (isNaN(g) || g <= 0) return { ...item, grams: 0 }
+        const hasDensity = item.calories_per_100g > 0 || item.protein_per_100g > 0
+        if (!hasDensity) return { ...item, grams: g }
+        const scaled = scaleMacros(
+          {
+            calories: item.calories_per_100g,
+            protein_g: item.protein_per_100g,
+            carbs_g: item.carbs_per_100g,
+            fat_g: item.fat_per_100g,
+          },
+          g
+        )
+        return {
+          ...item,
+          grams: g,
+          calories: scaled.calories,
+          protein_g: scaled.protein_g,
+          carbs_g: scaled.carbs_g,
+          fat_g: scaled.fat_g,
+        }
+      })
+    )
+  }
+
+  const handleLogAllSmart = async () => {
+    const validItems = smartItems.filter((item) => item.name.trim() && item.grams > 0)
+    if (validItems.length === 0) return
+    const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+    const currentUserId = pb.authStore.model?.id || user?.id || (isGuest ? GUEST_USER_ID : undefined)
+    if (!isGuest && (!currentUserId || currentUserId === GUEST_USER_ID || !pb.authStore.isValid)) {
+      setLogError('Session expired. Please log in again.')
+      return
+    }
+    setIsLoggingSmart(true)
+    setLogError(null)
+
+    try {
+      for (const item of validItems) {
+        if (isGuest) {
+          const guestFood: FoodItem = {
+            id: item.food_item_id || `guest-smart-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            collectionId: 'food_items',
+            collectionName: 'food_items',
+            created: new Date().toISOString(),
+            updated: new Date().toISOString(),
+            created_by: GUEST_USER_ID,
+            name: item.name.trim(),
+            calories_per_100g: item.grams > 0 ? Math.round((item.calories / item.grams) * 1000) / 10 : item.calories_per_100g,
+            protein_per_100g: item.grams > 0 ? Math.round((item.protein_g / item.grams) * 1000) / 10 : item.protein_per_100g,
+            carbs_per_100g: item.grams > 0 ? Math.round((item.carbs_g / item.grams) * 1000) / 10 : item.carbs_per_100g,
+            fat_per_100g: item.grams > 0 ? Math.round((item.fat_g / item.grams) * 1000) / 10 : item.fat_per_100g,
+            source: 'quick_add',
+            barcode: item.barcode,
+          }
+          localStore.saveMealLog({
+            id: `guest-meal-smart-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            collectionId: 'meal_logs',
+            collectionName: 'meal_logs',
+            created: new Date().toISOString(),
+            updated: new Date().toISOString(),
+            user: GUEST_USER_ID,
+            phase: activePhase?.id,
+            quick_add_name: item.name.trim(),
+            date: `${targetDate} 00:00:00`,
+            meal_slot: smartSlot,
+            amount_g: item.grams,
+            calories: Math.round(item.calories),
+            protein_g: Math.round(item.protein_g * 10) / 10,
+            carbs_g: Math.round(item.carbs_g * 10) / 10,
+            fat_g: Math.round(item.fat_g * 10) / 10,
+            is_training_day: isTrainingDay,
+            expand: { food_item: guestFood },
+          })
+          continue
+        }
+
+        const payload = formatMealLogPayload({
+          user: currentUserId!,
+          phase: activePhase?.id,
+          food_item:
+            item.food_item_id && !item.food_item_id.startsWith('guest-')
+              ? item.food_item_id
+              : undefined,
+          quick_add_name: item.name.trim(),
+          date: `${targetDate} 00:00:00`,
+          meal_slot: smartSlot,
+          amount_g: item.grams,
+          calories: Math.round(item.calories),
+          protein_g: Math.round(item.protein_g * 10) / 10,
+          carbs_g: Math.round(item.carbs_g * 10) / 10,
+          fat_g: Math.round(item.fat_g * 10) / 10,
+          is_training_day: isTrainingDay,
+        })
+
+        const created = await createRecordAllowingZeroMacros<MealLog>('meal_logs', payload)
+        localStore.upsertCachedMeal(created, currentUserId)
+      }
+      router.push('/dashboard')
+    } catch (err) {
+      setLogError(formatPocketBaseError(err, 'Failed to log items'))
+    } finally {
+      setIsLoggingSmart(false)
+    }
+  }
+
+  // Remaining header pill computation (uses single source of truth: active Phase -> standalone)
+  const remainingPill = (() => {
+    if (!resolvedTargets) return null
+    const progress = calcMacroProgress(
+      selectDayTargets(resolvedTargets.targets, isTrainingDay ? 'training' : 'rest'),
+      dayLogs
+    )
+    const pLeft = Math.round(progress.remaining.protein_g)
+    const cLeft = Math.round(progress.remaining.calories)
+    if (pLeft === 0 && cLeft === 0) return 'Target reached'
+    return `${pLeft}g P · ${cLeft} kcal left`
+  })()
+
   return (
     <main
       style={{ backgroundColor: 'var(--bg-primary)', minHeight: '100vh' }}
-      className="max-w-lg mx-auto px-4 py-6 pb-24"
+      className="max-w-lg mx-auto px-4 py-6 pb-32"
     >
       {/* Barcode Scanner Modal */}
       {showScanner && (
@@ -841,45 +1283,81 @@ export default function MealLogPage() {
         />
       )}
 
-      {/* Back link */}
-      <div className="mb-5 flex items-center justify-between">
-        <Link href="/dashboard" style={{ color: 'var(--text-muted)' }} className="text-sm">
+      {/* Nutrition Label OCR Modal */}
+      {showLabelScanner && (
+        <NutritionLabelScanner
+          onApply={handleApplyNutritionLabel}
+          onClose={() => setShowLabelScanner(false)}
+        />
+      )}
+
+      {/* Sticky Top Bar: Back + Remaining Pill */}
+      <div className="mb-4 flex items-center justify-between gap-2 sticky top-0 z-20 py-1.5" style={{ backgroundColor: 'var(--bg-primary)' }}>
+        <Link href="/dashboard" style={{ color: 'var(--text-muted)' }} className="text-sm shrink-0">
           ← Back
         </Link>
+
+        {remainingPill && (
+          <div
+            className="vm-card px-3 py-1 text-[11px] font-semibold tabular-nums truncate"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            <span style={{ color: 'var(--macro-protein)' }}>{remainingPill}</span>
+          </div>
+        )}
       </div>
 
-      <div className="flex items-center justify-between mb-5">
-        <h1 style={{ color: 'var(--text-primary)' }} className="text-xl font-bold">
-          Log Meal
-        </h1>
-        {/* Quick Barcode Trigger */}
+      {/* Heading + Scan Barcode button */}
+      <div className="flex items-center justify-between mb-4 gap-2">
+        <div>
+          <h1 style={{ color: 'var(--text-primary)' }} className="vm-heading text-xl">
+            Log Meal
+          </h1>
+          <p style={{ color: 'var(--text-muted)' }} className="text-[11px] mt-0.5">
+            {MEAL_SLOT_LABELS[initialSlot]} · {targetDate}
+          </p>
+        </div>
         <button
+          type="button"
           onClick={() => setShowScanner(true)}
-          style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white active:opacity-80 transition-opacity"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-primary)',
+          }}
+          className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold active:opacity-80 transition-opacity shrink-0"
         >
           <span className="text-sm">📷</span>
           <span>Scan Barcode</span>
         </button>
       </div>
 
-      {/* Mode selector */}
+      {/* Mode selector (5 compact tabs fit cleanly on 360px) */}
       <div
         style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)' }}
-        className="flex rounded-xl p-1 mb-5 gap-1"
+        className="flex rounded-xl p-1 mb-4 gap-0.5"
       >
-        {(['search', 'scan', 'recent', 'quick_add'] as Mode[]).map((m) => (
+        {(
+          [
+            { id: 'search', label: 'Search' },
+            { id: 'recent', label: 'Recent' },
+            { id: 'recipes', label: 'Recipes' },
+            { id: 'smart', label: 'Smart' },
+            { id: 'quick_add', label: 'Quick' },
+          ] as { id: Mode; label: string }[]
+        ).map(({ id, label }) => (
           <button
-            key={m}
-            onClick={() => handleModeChange(m)}
+            key={id}
+            type="button"
+            onClick={() => handleModeChange(id)}
             style={
-              mode === m && m !== 'scan'
+              mode === id
                 ? { backgroundColor: 'var(--accent)', color: '#fff' }
                 : { color: 'var(--text-muted)' }
             }
-            className="flex-1 rounded-lg py-2 text-sm font-medium transition-colors"
+            className="flex-1 rounded-lg py-2 text-xs font-semibold transition-colors"
           >
-            {m === 'search' ? 'Search' : m === 'scan' ? '📷 Scan' : m === 'recent' ? 'Recent' : 'Quick Add'}
+            {label}
           </button>
         ))}
       </div>
@@ -911,7 +1389,8 @@ export default function MealLogPage() {
               type="button"
               onClick={() => setShowScanner(true)}
               title="Scan Barcode"
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-neutral-400 hover:text-white"
+              style={{ color: 'var(--text-muted)' }}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-2"
             >
               📷
             </button>
@@ -923,14 +1402,14 @@ export default function MealLogPage() {
               backgroundColor: 'var(--accent)',
               opacity: isSearching || query.trim().length < 2 ? 0.5 : 1,
             }}
-            className="rounded-xl px-4 py-3 text-sm font-semibold text-white shrink-0 transition-opacity"
+            className="vm-btn px-4 py-3 text-sm font-semibold text-white shrink-0 transition-opacity"
           >
             {isSearching ? '…' : 'Search'}
           </button>
         </form>
       )}
 
-      {/* Notification banner (e.g. from scanner) */}
+      {/* Notification banner (e.g. from scanner / OCR) */}
       {scannerNotification && (
         <div
           style={{
@@ -938,15 +1417,36 @@ export default function MealLogPage() {
             border: '1px solid var(--border)',
             color: 'var(--text-primary)',
           }}
-          className="text-xs rounded-xl px-4 py-3 mb-4 flex items-center justify-between"
+          className="text-xs rounded-xl px-4 py-3 mb-4 flex flex-col gap-2"
         >
-          <span>{scannerNotification}</span>
-          <button
-            onClick={() => setScannerNotification(null)}
-            className="text-neutral-500 hover:text-white ml-2 text-sm"
-          >
-            ✕
-          </button>
+          <div className="flex items-start justify-between gap-2">
+            <span>{scannerNotification}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setScannerNotification(null)
+                setNotFoundBarcode(null)
+              }}
+              style={{ color: 'var(--text-muted)' }}
+              className="text-sm leading-none shrink-0"
+            >
+              ✕
+            </button>
+          </div>
+          {notFoundBarcode && (
+            <button
+              type="button"
+              onClick={() => setShowLabelScanner(true)}
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                border: '1px solid var(--accent)',
+                color: 'var(--accent)',
+              }}
+              className="self-start rounded-lg px-3 py-1.5 text-xs font-semibold"
+            >
+              📋 Scan Nutrition Label
+            </button>
+          )}
         </div>
       )}
 
@@ -963,17 +1463,44 @@ export default function MealLogPage() {
       {/* ── SEARCH MODE ── */}
       {mode === 'search' && (
         <div>
-
           {isSearching && (
             <p style={{ color: 'var(--text-muted)' }} className="text-sm animate-pulse mb-3">
-              Searching local foods & Open Food Facts…
+              Searching local foods &amp; Open Food Facts…
             </p>
           )}
 
-          {/* Selected Food Serving Panel (if any food is tapped) */}
           {selectedFood && (
             <div className="mb-4">
-              <ServingPanel food={selectedFood} onLog={handleLogFood} isLogging={isLogging} />
+              <ServingPanel
+                food={selectedFood}
+                defaultSlot={initialSlot}
+                onLog={handleLogFood}
+                isLogging={isLogging}
+              />
+            </div>
+          )}
+
+          {/* Pinned Favorites shown at top when search hasn't been submitted */}
+          {!hasSearched && pinnedFoods.length > 0 && (
+            <div className="mb-4">
+              <p
+                style={{ color: 'var(--text-muted)' }}
+                className="text-xs font-semibold uppercase tracking-wider mb-2"
+              >
+                ★ Pinned Favorites
+              </p>
+              <div className="flex flex-col gap-2">
+                {pinnedFoods.map((food) => (
+                  <FoodListItem
+                    key={food.key}
+                    food={food}
+                    isSelected={selectedFood?.name === food.name && selectedFood?.barcode === food.barcode}
+                    isPinned={true}
+                    onSelect={handleSelectFood}
+                    onTogglePin={handleTogglePin}
+                  />
+                ))}
+              </div>
             </div>
           )}
 
@@ -989,7 +1516,9 @@ export default function MealLogPage() {
                     key={food.id}
                     food={food}
                     isSelected={selectedFood?.id === food.id}
+                    isPinned={pinnedKeys.has(getFoodKey(food))}
                     onSelect={handleSelectFood}
+                    onTogglePin={handleTogglePin}
                   />
                 ))}
               </div>
@@ -1001,7 +1530,7 @@ export default function MealLogPage() {
             <div className="mb-4">
               <p style={{ color: 'var(--text-muted)' }} className="text-xs font-semibold uppercase tracking-wider mb-2 flex items-center gap-1.5">
                 <span>Open Food Facts Results</span>
-                <span className="text-[10px] text-amber-400 font-normal">(tap to auto-save)</span>
+                <span className="text-[10px] text-amber-500 font-normal">(tap to auto-save)</span>
               </p>
               <div className="flex flex-col gap-2">
                 {offResults.map((food, idx) => (
@@ -1009,7 +1538,9 @@ export default function MealLogPage() {
                     key={food.barcode || `${food.name}-${idx}`}
                     food={food}
                     isSelected={selectedFood?.name === food.name && selectedFood?.barcode === food.barcode}
+                    isPinned={pinnedKeys.has(getFoodKey(food))}
                     onSelect={handleSelectFood}
+                    onTogglePin={handleTogglePin}
                   />
                 ))}
               </div>
@@ -1028,12 +1559,13 @@ export default function MealLogPage() {
                 No results for &ldquo;{query}&rdquo;
               </p>
               <button
+                type="button"
                 onClick={() => {
                   setMode('quick_add')
                   setQaName(query.trim())
                 }}
                 style={{ backgroundColor: 'var(--accent)' }}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-white"
+                className="vm-btn px-4 py-2 text-xs font-semibold text-white"
               >
                 Quick Add &ldquo;{query}&rdquo;
               </button>
@@ -1053,40 +1585,88 @@ export default function MealLogPage() {
         const uniqueCachedFoods = cachedFoods.filter(
           (f) =>
             !(f.barcode && recentKeys.has(`bc:${f.barcode}`)) &&
-            !recentKeys.has(`nm:${f.name.toLowerCase().trim()}`)
+            !recentKeys.has(`nm:${f.name.toLowerCase().trim()}`) &&
+            !pinnedKeys.has(getFoodKey(f))
         )
 
-        if (recentFoods.length === 0 && uniqueCachedFoods.length === 0) {
+        if (pinnedFoods.length === 0 && recentFoods.length === 0 && uniqueCachedFoods.length === 0) {
           return (
             <div
-              style={{
-                backgroundColor: 'var(--bg-card)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-muted)',
-              }}
-              className="rounded-2xl p-6 text-sm text-center"
+              style={{ color: 'var(--text-muted)' }}
+              className="vm-card p-6 text-sm text-center"
             >
-              No recent foods yet — search or scan to add your first meal
+              No recent foods yet — search, scan, or use Smart Text to add your first meal
             </div>
           )
         }
 
         return (
           <div className="flex flex-col gap-4">
+            {pinnedFoods.length > 0 && (
+              <div>
+                <p
+                  style={{ color: 'var(--text-muted)' }}
+                  className="text-xs font-semibold uppercase tracking-wider mb-2"
+                >
+                  ★ Pinned Favorites
+                </p>
+                <div className="flex flex-col gap-2">
+                  {pinnedFoods.map((food) => {
+                    const isSelected =
+                      selectedFood?.name === food.name && selectedFood?.barcode === food.barcode
+                    return (
+                      <div key={food.key}>
+                        <FoodListItem
+                          food={food}
+                          isSelected={isSelected}
+                          isPinned={true}
+                          onSelect={handleSelectFood}
+                          onTogglePin={handleTogglePin}
+                        />
+                        {isSelected && (
+                          <ServingPanel
+                            food={food}
+                            defaultSlot={initialSlot}
+                            onLog={handleLogFood}
+                            isLogging={isLogging}
+                          />
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
             {recentFoods.length > 0 && (
-              <div className="flex flex-col gap-2">
-                {recentFoods.map((food) => (
-                  <div key={food.id}>
-                    <FoodListItem
-                      food={food}
-                      isSelected={selectedFood?.id === food.id}
-                      onSelect={handleSelectFood}
-                    />
-                    {selectedFood?.id === food.id && (
-                      <ServingPanel food={food} onLog={handleLogFood} isLogging={isLogging} />
-                    )}
-                  </div>
-                ))}
+              <div>
+                <p
+                  style={{ color: 'var(--text-muted)' }}
+                  className="text-xs font-semibold uppercase tracking-wider mb-2"
+                >
+                  Recent Foods
+                </p>
+                <div className="flex flex-col gap-2">
+                  {recentFoods.map((food) => (
+                    <div key={food.id}>
+                      <FoodListItem
+                        food={food}
+                        isSelected={selectedFood?.id === food.id}
+                        isPinned={pinnedKeys.has(getFoodKey(food))}
+                        onSelect={handleSelectFood}
+                        onTogglePin={handleTogglePin}
+                      />
+                      {selectedFood?.id === food.id && (
+                        <ServingPanel
+                          food={food}
+                          defaultSlot={initialSlot}
+                          onLog={handleLogFood}
+                          isLogging={isLogging}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -1107,10 +1687,17 @@ export default function MealLogPage() {
                         <FoodListItem
                           food={food}
                           isSelected={isSelected}
+                          isPinned={pinnedKeys.has(getFoodKey(food))}
                           onSelect={handleSelectFood}
+                          onTogglePin={handleTogglePin}
                         />
                         {isSelected && (
-                          <ServingPanel food={food} onLog={handleLogFood} isLogging={isLogging} />
+                          <ServingPanel
+                            food={food}
+                            defaultSlot={initialSlot}
+                            onLog={handleLogFood}
+                            isLogging={isLogging}
+                          />
                         )}
                       </div>
                     )
@@ -1122,22 +1709,274 @@ export default function MealLogPage() {
         )
       })()}
 
+      {/* ── RECIPES MODE ── */}
+      {mode === 'recipes' && (
+        <RecipeManager
+          defaultSlot={initialSlot}
+          onLogRecipe={(food, grams, slot) => handleLogFood(food, grams, slot)}
+          isLogging={isLogging}
+        />
+      )}
+
+      {/* ── SMART TEXT MODE ── */}
+      {mode === 'smart' && (
+        <div className="flex flex-col gap-3">
+          <div className="vm-card p-4">
+            <label
+              htmlFor="smart-text-input"
+              style={{ color: 'var(--text-muted)' }}
+              className="block text-xs uppercase tracking-wider font-semibold mb-2"
+            >
+              Describe or dictate your meal
+            </label>
+            <textarea
+              id="smart-text-input"
+              rows={3}
+              value={smartText}
+              onChange={(e) => setSmartText(e.target.value)}
+              placeholder='e.g. "2 slices sourdough, 2 eggs, 15g butter" or "chicken breast 180g, jasmine rice 200g"'
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+              className="w-full rounded-xl px-3.5 py-2.5 text-sm outline-none mb-3"
+            />
+            <button
+              type="button"
+              onClick={handleParseSmartText}
+              disabled={isParsingSmart || !smartText.trim()}
+              style={{
+                backgroundColor: 'var(--accent)',
+                opacity: isParsingSmart || !smartText.trim() ? 0.5 : 1,
+              }}
+              className="vm-btn w-full py-2.5 text-sm font-semibold text-white"
+            >
+              {isParsingSmart ? 'Parsing…' : 'Parse Meal'}
+            </button>
+          </div>
+
+          {smartWarning && (
+            <p
+              style={{
+                backgroundColor: 'var(--bg-card)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-muted)',
+              }}
+              className="text-xs rounded-xl px-3 py-2"
+            >
+              {smartWarning}
+            </p>
+          )}
+
+          {smartItems.length > 0 && (
+            <>
+              <div className="flex items-center justify-between">
+                <p style={{ color: 'var(--text-muted)' }} className="text-xs font-semibold uppercase tracking-wider">
+                  Review Parsed Items ({smartItems.length})
+                </p>
+                {smartSource && (
+                  <span style={{ color: 'var(--accent)' }} className="text-[11px] font-medium">
+                    {smartSource === 'llm' ? 'AI parsed' : 'Offline matcher'}
+                  </span>
+                )}
+              </div>
+
+              {smartItems.map((item) => (
+                <div key={item.id} className="vm-card p-3.5 flex flex-col gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={item.name}
+                      onChange={(e) =>
+                        setSmartItems((prev) =>
+                          prev.map((x) => (x.id === item.id ? { ...x, name: e.target.value } : x))
+                        )
+                      }
+                      style={{
+                        backgroundColor: 'var(--bg-secondary)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                      className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-sm font-medium outline-none"
+                    />
+                    <span
+                      style={{
+                        backgroundColor: 'var(--bg-secondary)',
+                        border: '1px solid var(--border)',
+                        color: item.matchedFrom === 'unmatched' ? 'var(--text-muted)' : 'var(--accent)',
+                      }}
+                      className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full shrink-0"
+                    >
+                      {item.matchedFrom === 'builtin'
+                        ? 'Staple'
+                        : item.matchedFrom === 'unmatched'
+                        ? 'Manual'
+                        : item.matchedFrom}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSmartItems((prev) => prev.filter((x) => x.id !== item.id))}
+                      style={{ color: 'var(--text-muted)' }}
+                      className="text-xs px-1"
+                      aria-label={`Remove ${item.name}`}
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[
+                      {
+                        label: 'g',
+                        val: item.grams,
+                        onChange: (v: string) => updateSmartItemGrams(item.id, v),
+                      },
+                      {
+                        label: 'kcal',
+                        val: item.calories,
+                        onChange: (v: string) =>
+                          setSmartItems((prev) =>
+                            prev.map((x) =>
+                              x.id === item.id ? { ...x, calories: parseFloat(v) || 0 } : x
+                            )
+                          ),
+                      },
+                      {
+                        label: 'P g',
+                        val: item.protein_g,
+                        onChange: (v: string) =>
+                          setSmartItems((prev) =>
+                            prev.map((x) =>
+                              x.id === item.id ? { ...x, protein_g: parseFloat(v) || 0 } : x
+                            )
+                          ),
+                      },
+                      {
+                        label: 'C g',
+                        val: item.carbs_g,
+                        onChange: (v: string) =>
+                          setSmartItems((prev) =>
+                            prev.map((x) =>
+                              x.id === item.id ? { ...x, carbs_g: parseFloat(v) || 0 } : x
+                            )
+                          ),
+                      },
+                      {
+                        label: 'F g',
+                        val: item.fat_g,
+                        onChange: (v: string) =>
+                          setSmartItems((prev) =>
+                            prev.map((x) =>
+                              x.id === item.id ? { ...x, fat_g: parseFloat(v) || 0 } : x
+                            )
+                          ),
+                      },
+                    ].map(({ label, val, onChange }) => (
+                      <div key={label}>
+                        <label
+                          style={{ color: 'var(--text-muted)' }}
+                          className="block text-[10px] text-center mb-0.5"
+                        >
+                          {label}
+                        </label>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="0.1"
+                          min="0"
+                          value={val}
+                          onChange={(e) => onChange(e.target.value)}
+                          style={{
+                            backgroundColor: 'var(--bg-secondary)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                          className="w-full rounded-lg px-1.5 py-1.5 text-xs text-center outline-none tabular-nums"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+
+              {/* Slot selector + Log All */}
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {MEAL_SLOTS.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setSmartSlot(s)}
+                    style={
+                      smartSlot === s
+                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                        : {
+                            backgroundColor: 'var(--bg-card)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-muted)',
+                          }
+                    }
+                    className="rounded-full px-3 py-1.5 text-xs font-medium shrink-0"
+                  >
+                    {MEAL_SLOT_LABELS[s]}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={isLoggingSmart}
+                onClick={handleLogAllSmart}
+                style={{ backgroundColor: 'var(--accent)', opacity: isLoggingSmart ? 0.5 : 1 }}
+                className="vm-btn w-full py-3.5 text-sm font-semibold text-white"
+              >
+                {isLoggingSmart ? 'Logging…' : `Log All (${smartItems.length} items)`}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* ── QUICK ADD MODE ── */}
       {mode === 'quick_add' && (
         <div className="flex flex-col gap-4">
+          <button
+            type="button"
+            onClick={() => setShowLabelScanner(true)}
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              border: '1px dashed var(--accent)',
+              color: 'var(--accent)',
+            }}
+            className="vm-btn w-full py-3 text-xs font-semibold flex items-center justify-center gap-2 active:opacity-80"
+          >
+            <span>📋</span>
+            <span>Scan Nutrition Label (pre-fill macros)</span>
+          </button>
+
           {qaBarcode && (
-            <div className="p-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-neutral-400">
-              Linking to barcode: <span className="font-mono text-white">{qaBarcode}</span>
+            <div
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-muted)',
+              }}
+              className="p-3 rounded-xl text-xs"
+            >
+              Linking to barcode:{' '}
+              <span style={{ color: 'var(--text-primary)' }} className="font-mono">
+                {qaBarcode}
+              </span>
             </div>
           )}
 
           {[
             { label: 'Name', value: qaName, setter: setQaName, type: 'text', required: true, placeholder: 'e.g. Oat porridge' },
             { label: 'Calories', value: qaCalories, setter: setQaCalories, type: 'number', required: true, placeholder: 'kcal' },
-            { label: 'Protein g', value: qaProtein, setter: setQaProtein, type: 'number', required: true, placeholder: 'g' },
+            { label: 'Protein g', value: qaProtein, setter: setQaProtein, type: 'number', required: false, placeholder: '0' },
             { label: 'Carbs g', value: qaCarbs, setter: setQaCarbs, type: 'number', required: false, placeholder: 'g (optional)' },
             { label: 'Fat g', value: qaFat, setter: setQaFat, type: 'number', required: false, placeholder: 'g (optional)' },
-            { label: 'Grams / serving', value: qaGrams, setter: setQaGrams, type: 'number', required: false, placeholder: '100' },
+            { label: 'Grams / serving', value: qaGrams, setter: setQaGrams, type: 'number', required: false, placeholder: '100 (serving size for macros above)' },
           ].map(({ label, value, setter, type, required, placeholder }) => (
             <div key={label} className="flex flex-col gap-1.5">
               <label style={{ color: 'var(--text-muted)' }} className="text-xs uppercase tracking-widest font-medium">
@@ -1169,6 +2008,7 @@ export default function MealLogPage() {
               {MEAL_SLOTS.map((s) => (
                 <button
                   key={s}
+                  type="button"
                   onClick={() => setQaSlot(s)}
                   style={
                     qaSlot === s
@@ -1193,10 +2033,11 @@ export default function MealLogPage() {
           )}
 
           <button
+            type="button"
             onClick={handleQuickAdd}
             disabled={qaSubmitting}
             style={{ backgroundColor: 'var(--accent)', opacity: qaSubmitting ? 0.5 : 1 }}
-            className="w-full rounded-xl py-4 text-sm font-semibold text-white transition-opacity"
+            className="vm-btn w-full py-4 text-sm font-semibold text-white transition-opacity"
           >
             {qaSubmitting ? 'Logging…' : 'Log It'}
           </button>

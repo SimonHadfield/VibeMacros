@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { useRouter } from 'next/navigation'
 import { pb, localStore } from '@/lib/pocketbase'
-import { injectTheme, getPersistedTheme, getPersistedCountry, persistCountry, persistTheme } from '@/lib/theme'
+import { injectTheme, getPersistedTheme, getPersistedCountry, getPersistedAppTheme, applyAppTheme } from '@/lib/theme'
 import type { UserProfile } from '@/lib/pocketbase'
 
 interface AuthState {
@@ -35,6 +35,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // and give localStorage preference over stale or unpopulated authStore model fields
     const storedTheme = getPersistedTheme()
     const storedCountry = getPersistedCountry()
+    applyAppTheme(getPersistedAppTheme())
     if (storedTheme) {
       injectTheme(storedTheme)
     }

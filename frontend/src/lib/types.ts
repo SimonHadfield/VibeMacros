@@ -372,3 +372,194 @@ export interface CardioLog extends RecordModel {
   calories?: number
   notes?: string
 }
+
+export interface RecipeIngredient {
+  id: string
+  name: string
+  brand?: string
+  food_item_id?: string
+  barcode?: string
+  grams: number
+  calories_per_100g: number
+  protein_per_100g: number
+  carbs_per_100g: number
+  fat_per_100g: number
+}
+
+export interface Recipe {
+  id: string
+  user: string
+  name: string
+  ingredients: RecipeIngredient[]
+  raw_total_weight_g: number
+  cooked_weight_g?: number
+  servings_count?: number
+  notes?: string
+  created: string
+  updated: string
+}
+
+export interface ServingPreset {
+  id: string
+  label: string
+  grams: number
+}
+
+export interface PinnedFood {
+  key: string
+  id?: string
+  name: string
+  brand?: string
+  calories_per_100g: number
+  protein_per_100g: number
+  carbs_per_100g?: number
+  fat_per_100g?: number
+  fibre_per_100g?: number
+  default_serving_g?: number
+  serving_label?: string
+  source?: 'manual' | 'open_food_facts' | 'quick_add'
+  barcode?: string
+  pinnedAt: number
+}
+
+export interface StandaloneTargets {
+  train_calories: number
+  train_protein_g: number
+  train_carbs_g?: number | null
+  train_fat_g?: number | null
+  rest_calories: number
+  rest_protein_g: number
+  rest_carbs_g?: number | null
+  rest_fat_g?: number | null
+}
+
+export interface PhaseLocalExtras {
+  goal_weight_kg?: number
+  cardio_target_minutes?: number
+  cardio_default_speed_kph?: number
+  cardio_default_incline_pct?: 0 | 5 | 10
+}
+
+export interface PhaseEditInput {
+  name?: string
+  phase_type?: Phase['phase_type']
+  start_date?: string
+  goal_weight_kg?: number | null
+  train_calories?: number
+  train_protein_g?: number
+  train_carbs_g?: number | null
+  train_fat_g?: number | null
+  rest_calories?: number
+  rest_protein_g?: number
+  rest_carbs_g?: number | null
+  rest_fat_g?: number | null
+  cardio_target_minutes?: number
+  cardio_default_speed_kph?: number
+  cardio_default_incline_pct?: 0 | 5 | 10
+}
+
+const ZERO_ALLOWED_MACRO_FIELDS = new Set([
+  'calories',
+  'protein_g',
+  'carbs_g',
+  'fat_g',
+  'calories_per_100g',
+  'protein_per_100g',
+  'carbs_per_100g',
+  'fat_per_100g',
+  'fibre_per_100g',
+])
+
+function extractPocketBaseResponseObject(err: unknown): Record<string, unknown> | null {
+  if (!err || typeof err !== 'object') return null
+  const record = err as Record<string, unknown>
+  if (record.data && typeof record.data === 'object') {
+    return record.data as Record<string, unknown>
+  }
+  if (record.response && typeof record.response === 'object') {
+    return record.response as Record<string, unknown>
+  }
+  return null
+}
+
+/**
+ * Formats PocketBase ClientResponseError validation errors into readable text
+ * (e.g. "protein_g: Cannot be blank.") instead of the generic "Failed to create record.".
+ */
+export function formatPocketBaseError(err: unknown, fallback = 'Request failed'): string {
+  const dataObj = extractPocketBaseResponseObject(err)
+  if (dataObj) {
+    const nested =
+      dataObj.data && typeof dataObj.data === 'object'
+        ? (dataObj.data as Record<string, unknown>)
+        : dataObj
+
+    const fieldErrors: string[] = []
+    for (const [field, detail] of Object.entries(nested)) {
+      if (
+        detail &&
+        typeof detail === 'object' &&
+        typeof (detail as { message?: unknown }).message === 'string'
+      ) {
+        const message = ((detail as { message: string }).message || '').trim()
+        if (message) {
+          fieldErrors.push(`${field}: ${message}`)
+        }
+      }
+    }
+
+    if (fieldErrors.length > 0) {
+      return fieldErrors.join('; ')
+    }
+
+    if (typeof dataObj.message === 'string' && dataObj.message.trim() !== '') {
+      return dataObj.message.trim()
+    }
+  }
+
+  if (err instanceof Error && err.message.trim() !== '') {
+    return err.message.trim()
+  }
+
+  return fallback
+}
+
+/**
+ * When a remote PocketBase server still has `required: true` ("Nonempty") on a
+ * numeric macro field, PocketBase rejects `0` with HTTP 400 `validation_required`.
+ * Returns a shallow-copied payload with only those offending zero fields nudged to
+ * `0.001`, or `null` for any other error so unrelated validation errors surface.
+ */
+export function patchZeroRequiredMacroFields(
+  payload: Record<string, unknown>,
+  err: unknown
+): Record<string, unknown> | null {
+  if (!err || typeof err !== 'object') return null
+  const record = err as Record<string, unknown>
+  const dataObj = extractPocketBaseResponseObject(err)
+  const status =
+    typeof record.status === 'number'
+      ? record.status
+      : typeof dataObj?.code === 'number'
+      ? dataObj.code
+      : null
+
+  if (status !== 400 || !dataObj) return null
+  const fieldMap = dataObj.data
+  if (!fieldMap || typeof fieldMap !== 'object' || Array.isArray(fieldMap)) return null
+
+  const entries = Object.entries(fieldMap as Record<string, unknown>)
+  if (entries.length === 0) return null
+
+  const patched: Record<string, unknown> = { ...payload }
+  for (const [field, detail] of entries) {
+    if (!ZERO_ALLOWED_MACRO_FIELDS.has(field)) return null
+    if (!detail || typeof detail !== 'object') return null
+    const code = (detail as { code?: unknown }).code
+    if (code !== 'validation_required') return null
+    if (payload[field] !== 0) return null
+    patched[field] = 0.001
+  }
+
+  return patched
+}

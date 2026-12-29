@@ -14,24 +14,32 @@ interface MacroCardProps {
   unit: string
   /** Whether to display this card more prominently (protein card) */
   prominent?: boolean
+  /** Visual macro category for overhaul theme color tokens */
+  macroKind?: 'protein' | 'calories'
 }
 
-export function MacroCard({ consumed, remaining, pct, unit, prominent = false }: MacroCardProps) {
+export function MacroCard({
+  consumed,
+  remaining,
+  pct,
+  unit,
+  prominent = false,
+  macroKind,
+}: MacroCardProps) {
   const [view, setView] = useState<'remaining' | 'consumed'>('remaining')
 
   const displayValue = view === 'remaining' ? remaining : consumed
   const label = view === 'remaining' ? `${unit} remaining` : `${unit} consumed`
   const barPct = Math.min(pct, 100)
   const pctDisplay = Math.round(pct)
+  const kind = macroKind ?? (prominent ? 'protein' : 'calories')
+  const colorVar = kind === 'protein' ? 'var(--macro-protein)' : 'var(--macro-calories)'
+  const fillClass = kind === 'protein' ? 'vm-progress-fill-protein' : 'vm-progress-fill-calories'
 
   return (
     <button
       onClick={() => setView((v) => (v === 'remaining' ? 'consumed' : 'remaining'))}
-      style={{
-        backgroundColor: 'var(--bg-card)',
-        border: '1px solid var(--border)',
-      }}
-      className="w-full rounded-2xl p-3.5 sm:p-4 text-left transition-opacity active:opacity-80 select-none"
+      className="vm-card vm-card-compact w-full p-3.5 sm:p-4 text-left transition-opacity active:opacity-80 select-none"
       aria-label={`Tap to toggle between remaining and consumed ${unit}`}
     >
       {/* Value + label + inline percentage */}
@@ -67,7 +75,7 @@ export function MacroCard({ consumed, remaining, pct, unit, prominent = false }:
 
         {/* Inline percentage pill */}
         <span
-          style={{ color: 'var(--accent)' }}
+          style={{ color: colorVar }}
           className="text-xs font-semibold tabular-nums ml-2 shrink-0"
         >
           {pctDisplay}%
@@ -75,17 +83,10 @@ export function MacroCard({ consumed, remaining, pct, unit, prominent = false }:
       </div>
 
       {/* Progress bar */}
-      <div
-        style={{ backgroundColor: 'var(--bg-secondary)' }}
-        className="h-1.5 rounded-full w-full overflow-hidden"
-      >
+      <div className="vm-progress-track">
         <div
-          style={{
-            backgroundColor: 'var(--accent)',
-            width: `${barPct}%`,
-            transition: 'width 0.3s ease',
-          }}
-          className="h-full rounded-full"
+          style={{ width: `${barPct}%` }}
+          className={fillClass}
         />
       </div>
     </button>

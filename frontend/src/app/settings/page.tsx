@@ -3,10 +3,24 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/useAuth'
+import { usePhase } from '@/hooks/usePhase'
 import { useWeightTrend } from '@/hooks/useWeightTrend'
 import { pb, localStore } from '@/lib/pocketbase'
-import type { AccentTheme } from '@/lib/pocketbase'
-import { injectTheme, persistTheme, persistCountry, getPersistedTheme, getPersistedCountry } from '@/lib/theme'
+import type { AccentTheme, Phase } from '@/lib/pocketbase'
+import { saveStandaloneTargets, updateActivePhase } from '@/lib/targets'
+import {
+  injectTheme,
+  persistTheme,
+  persistCountry,
+  getPersistedTheme,
+  getPersistedCountry,
+  APP_THEMES,
+  APP_THEME_META,
+  getPersistedAppTheme,
+  applyAppTheme,
+  type AppTheme,
+} from '@/lib/theme'
+import { SMART_PARSER_ENDPOINT_KEY, SMART_PARSER_API_KEY } from '@/lib/smart-text-parser'
 import { calcProteinGoal } from '@/lib/macros'
 import type { ProteinGoalMethod } from '@/lib/macros'
 
@@ -50,10 +64,19 @@ const PROTEIN_METHOD_LABELS: Record<ProteinGoalMethod, string> = {
 export default function SettingsPage() {
   const router = useRouter()
   const { user, isLoading: authLoading, logout, refreshUser } = useAuth()
+  const { activePhase, standaloneTargets, refreshPhase } = usePhase()
   const { latestTrend } = useWeightTrend()
 
   const [displayName,   setDisplayName]   = useState('')
+  const [trainCalInput, setTrainCalInput] = useState('')
+  const [trainProtInput, setTrainProtInput] = useState('')
+  const [restCalInput,  setRestCalInput]  = useState('')
+  const [restProtInput, setRestProtInput] = useState('')
+  const [appTheme,      setAppTheme]      = useState<AppTheme>('default')
   const [accentTheme,   setAccentTheme]   = useState<AccentTheme>('electric_blue')
+  const [smartEndpoint, setSmartEndpoint] = useState('')
+  const [smartApiKey,   setSmartApiKey]   = useState('')
+  const [smartOpen,     setSmartOpen]     = useState(false)
   const [country,       setCountry]       = useState('UK')
   const [proteinMethod, setProteinMethod] = useState<ProteinGoalMethod>('g_per_kg')
   const [proteinValue,  setProteinValue]  = useState('2.2')
@@ -75,7 +98,16 @@ export default function SettingsPage() {
     const storedCountry = getPersistedCountry()
 
     setDisplayName(user.display_name ?? '')
+    setAppTheme(getPersistedAppTheme())
     setAccentTheme(storedTheme || user.accent_theme || 'electric_blue')
+    if (typeof window !== 'undefined') {
+      try {
+        setSmartEndpoint(window.localStorage.getItem(SMART_PARSER_ENDPOINT_KEY) ?? '')
+        setSmartApiKey(window.localStorage.getItem(SMART_PARSER_API_KEY) ?? '')
+      } catch {
+        // Ignore storage errors
+      }
+    }
     setCountry(storedCountry || user.country || 'UK')
     setProteinMethod(user.protein_goal_method ?? 'g_per_kg')
     const prot = user.protein_goal_value
@@ -92,6 +124,21 @@ export default function SettingsPage() {
     const defaultIncline = savedCardio?.cardio_default_incline_pct ?? user.cardio_default_incline_pct ?? 5
     setCardioDefaultIncline(defaultIncline === 0 || defaultIncline === 5 || defaultIncline === 10 ? defaultIncline : 5)
   }, [user])
+
+  // Keep daily targets inputs synchronized with single source of truth (active Phase -> standalone)
+  useEffect(() => {
+    if (activePhase) {
+      setTrainCalInput(String(activePhase.train_calories))
+      setTrainProtInput(String(activePhase.train_protein_g))
+      setRestCalInput(String(activePhase.rest_calories))
+      setRestProtInput(String(activePhase.rest_protein_g))
+    } else if (standaloneTargets) {
+      setTrainCalInput(String(standaloneTargets.train_calories))
+      setTrainProtInput(String(standaloneTargets.train_protein_g))
+      setRestCalInput(String(standaloneTargets.rest_calories))
+      setRestProtInput(String(standaloneTargets.rest_protein_g))
+    }
+  }, [activePhase, standaloneTargets])
 
   if (authLoading || !user) {
     return (
@@ -119,10 +166,27 @@ export default function SettingsPage() {
     setIsSaving(true)
     setSavedMsg('')
     try {
-      // 1. Immediately persist theme and country locally and apply CSS variable
+      // 1. Immediately persist app style, theme and country locally and apply CSS variables
+      applyAppTheme(appTheme)
       persistTheme(accentTheme)
       persistCountry(country)
       injectTheme(accentTheme)
+      if (typeof window !== 'undefined') {
+        try {
+          if (smartEndpoint.trim()) {
+            window.localStorage.setItem(SMART_PARSER_ENDPOINT_KEY, smartEndpoint.trim())
+          } else {
+            window.localStorage.removeItem(SMART_PARSER_ENDPOINT_KEY)
+          }
+          if (smartApiKey.trim()) {
+            window.localStorage.setItem(SMART_PARSER_API_KEY, smartApiKey.trim())
+          } else {
+            window.localStorage.removeItem(SMART_PARSER_API_KEY)
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
 
       const parsedEma  = parseInt(emaSpan, 10)
       const parsedProt = parseFloat(proteinValue)
@@ -142,6 +206,48 @@ export default function SettingsPage() {
       })
 
       const isGuest = localStore.isGuestMode() || !pb.authStore.isValid
+
+      // Sync Daily Targets through the single source of truth (partial patch on active Phase, else standalone)
+      const parsedTC = parseFloat(trainCalInput)
+      const parsedTP = parseFloat(trainProtInput)
+      const parsedRC = restCalInput.trim() ? parseFloat(restCalInput) : parsedTC
+      const parsedRP = restProtInput.trim() ? parseFloat(restProtInput) : parsedTP
+      if (
+        !isNaN(parsedTC) && parsedTC > 0 &&
+        !isNaN(parsedTP) && parsedTP > 0 &&
+        !isNaN(parsedRC) && parsedRC > 0 &&
+        !isNaN(parsedRP) && parsedRP > 0
+      ) {
+        if (activePhase) {
+          if (parsedTC >= 500 && parsedTC <= 10000 && parsedRC >= 500 && parsedRC <= 10000 &&
+              parsedTP >= 50 && parsedTP <= 500 && parsedRP >= 50 && parsedRP <= 500) {
+            await updateActivePhase({
+              existing: activePhase,
+              edits: {
+                train_calories: Math.round(parsedTC),
+                train_protein_g: Math.round(parsedTP * 10) / 10,
+                rest_calories: Math.round(parsedRC),
+                rest_protein_g: Math.round(parsedRP * 10) / 10,
+              },
+              isGuest,
+              userId: user.id,
+              updateRemote: isGuest
+                ? undefined
+                : async (id, patch) => (await pb.collection('phases').update(id, patch)) as Phase,
+            })
+            await refreshPhase()
+          }
+        } else {
+          saveStandaloneTargets({
+            train_calories: Math.round(parsedTC),
+            train_protein_g: Math.round(parsedTP * 10) / 10,
+            rest_calories: Math.round(parsedRC),
+            rest_protein_g: Math.round(parsedRP * 10) / 10,
+          })
+          await refreshPhase()
+        }
+      }
+
       if (isGuest) {
         localStore.saveGuestProfile({
           display_name: displayName.trim() || user.display_name,
@@ -199,6 +305,11 @@ export default function SettingsPage() {
     setAccentTheme(theme)
     persistTheme(theme)
     injectTheme(theme)
+  }
+
+  function handleAppThemeSelect(theme: AppTheme) {
+    setAppTheme(theme)
+    applyAppTheme(theme)
   }
 
   function handleCountrySelect(selectedCountry: string) {
@@ -275,6 +386,86 @@ export default function SettingsPage() {
             </select>
           </div>
 
+          <div
+            style={{ borderBottom: '1px solid var(--border)' }}
+            className="px-4 py-3"
+          >
+            <p style={{ color: 'var(--text-muted)' }} className="text-sm mb-3">
+              App style
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              {APP_THEMES.map((themeId) => {
+                const meta = APP_THEME_META[themeId]
+                const selected = appTheme === themeId
+                return (
+                  <button
+                    key={themeId}
+                    type="button"
+                    onClick={() => handleAppThemeSelect(themeId)}
+                    style={{
+                      backgroundColor: meta.bg,
+                      border: `2px solid ${selected ? meta.proteinBar : meta.border}`,
+                      borderRadius: meta.radius,
+                    }}
+                    className="p-2.5 text-left transition-all active:opacity-85"
+                    aria-pressed={selected}
+                  >
+                    {/* Live mini card swatch */}
+                    <div
+                      style={{
+                        backgroundColor: meta.card,
+                        border: `1px solid ${meta.border}`,
+                        borderRadius: `calc(${meta.radius} * 0.6)`,
+                      }}
+                      className="p-2 mb-2"
+                    >
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span
+                          style={{ color: meta.text }}
+                          className="text-[11px] font-bold leading-none"
+                        >
+                          {meta.name}
+                        </span>
+                        {selected && (
+                          <span
+                            style={{ color: meta.proteinBar }}
+                            className="text-[10px] font-bold leading-none"
+                          >
+                            ✓
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        style={{ backgroundColor: meta.bg }}
+                        className="h-1.5 rounded-full overflow-hidden mb-1"
+                      >
+                        <div
+                          style={{ backgroundColor: meta.proteinBar, width: '72%' }}
+                          className="h-full rounded-full"
+                        />
+                      </div>
+                      <div
+                        style={{ backgroundColor: meta.bg }}
+                        className="h-1.5 rounded-full overflow-hidden"
+                      >
+                        <div
+                          style={{ backgroundColor: meta.calorieBar, width: '54%' }}
+                          className="h-full rounded-full"
+                        />
+                      </div>
+                    </div>
+                    <p
+                      style={{ color: meta.muted }}
+                      className="text-[10px] leading-tight px-0.5"
+                    >
+                      {meta.subtitle}
+                    </p>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
           <div className="px-4 py-3">
             <p style={{ color: 'var(--text-muted)' }} className="text-sm mb-3">
               Accent colour
@@ -294,6 +485,121 @@ export default function SettingsPage() {
                   {ACCENT_LABELS[theme]}
                 </button>
               ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── DAILY TARGETS (SINGLE SOURCE OF TRUTH) ── */}
+      <section className="mb-6">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <h2
+            style={{ color: 'var(--text-muted)' }}
+            className="text-xs font-semibold uppercase tracking-widest"
+          >
+            Daily Targets
+          </h2>
+          <span
+            style={{
+              color: 'var(--accent)',
+              backgroundColor: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+            }}
+            className="text-[10px] font-semibold rounded-full px-2.5 py-0.5 truncate max-w-[65%]"
+          >
+            {activePhase
+              ? `Editing active phase: ${activePhase.name}`
+              : 'Standalone targets'}
+          </span>
+        </div>
+
+        <div className="vm-card overflow-hidden">
+          <div
+            style={{ borderBottom: '1px solid var(--border)' }}
+            className="px-4 py-3"
+          >
+            <p style={{ color: 'var(--text-muted)' }} className="text-[11px] uppercase tracking-wider font-semibold mb-2">
+              Training Day
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={trainCalInput}
+                  onChange={(e) => setTrainCalInput(e.target.value)}
+                  placeholder="kcal"
+                  style={{
+                    backgroundColor: 'var(--bg-secondary)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full min-w-0 rounded-lg px-3 py-1.5 text-sm outline-none tabular-nums"
+                  aria-label="Training day calories"
+                />
+                <span style={{ color: 'var(--text-muted)' }} className="text-xs shrink-0">kcal</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.1"
+                  value={trainProtInput}
+                  onChange={(e) => setTrainProtInput(e.target.value)}
+                  placeholder="g P"
+                  style={{
+                    backgroundColor: 'var(--bg-secondary)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full min-w-0 rounded-lg px-3 py-1.5 text-sm outline-none tabular-nums"
+                  aria-label="Training day protein"
+                />
+                <span style={{ color: 'var(--text-muted)' }} className="text-xs shrink-0">g P</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="px-4 py-3">
+            <p style={{ color: 'var(--text-muted)' }} className="text-[11px] uppercase tracking-wider font-semibold mb-2">
+              Rest Day
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={restCalInput}
+                  onChange={(e) => setRestCalInput(e.target.value)}
+                  placeholder="kcal"
+                  style={{
+                    backgroundColor: 'var(--bg-secondary)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full min-w-0 rounded-lg px-3 py-1.5 text-sm outline-none tabular-nums"
+                  aria-label="Rest day calories"
+                />
+                <span style={{ color: 'var(--text-muted)' }} className="text-xs shrink-0">kcal</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.1"
+                  value={restProtInput}
+                  onChange={(e) => setRestProtInput(e.target.value)}
+                  placeholder="g P"
+                  style={{
+                    backgroundColor: 'var(--bg-secondary)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full min-w-0 rounded-lg px-3 py-1.5 text-sm outline-none tabular-nums"
+                  aria-label="Rest day protein"
+                />
+                <span style={{ color: 'var(--text-muted)' }} className="text-xs shrink-0">g P</span>
+              </div>
             </div>
           </div>
         </div>
@@ -525,6 +831,81 @@ export default function SettingsPage() {
               ))}
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* ── SMART TEXT AI ENDPOINT (OPTIONAL) ── */}
+      <section className="mb-6">
+        <div className="vm-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setSmartOpen((o) => !o)}
+            className="w-full flex items-center justify-between px-4 py-3 text-left"
+          >
+            <div>
+              <p style={{ color: 'var(--text-primary)' }} className="text-sm font-medium">
+                Smart Text AI Endpoint
+              </p>
+              <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-0.5">
+                Optional — works offline with local matcher by default
+              </p>
+            </div>
+            <span style={{ color: 'var(--text-muted)' }} className="text-lg leading-none ml-3">
+              {smartOpen ? '−' : '+'}
+            </span>
+          </button>
+
+          {smartOpen && (
+            <div
+              style={{ borderTop: '1px solid var(--border)' }}
+              className="px-4 py-3 flex flex-col gap-3"
+            >
+              <div>
+                <label
+                  htmlFor="smart-endpoint"
+                  style={{ color: 'var(--text-muted)' }}
+                  className="block text-xs uppercase tracking-wider font-medium mb-1"
+                >
+                  Endpoint URL
+                </label>
+                <input
+                  id="smart-endpoint"
+                  type="url"
+                  value={smartEndpoint}
+                  onChange={(e) => setSmartEndpoint(e.target.value)}
+                  placeholder="https://your-endpoint.example/parse-meal"
+                  style={{
+                    backgroundColor: 'var(--bg-secondary)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full rounded-lg px-3 py-2 text-xs outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="smart-api-key"
+                  style={{ color: 'var(--text-muted)' }}
+                  className="block text-xs uppercase tracking-wider font-medium mb-1"
+                >
+                  API Key (optional)
+                </label>
+                <input
+                  id="smart-api-key"
+                  type="password"
+                  value={smartApiKey}
+                  onChange={(e) => setSmartApiKey(e.target.value)}
+                  placeholder="Bearer token stored locally"
+                  style={{
+                    backgroundColor: 'var(--bg-secondary)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full rounded-lg px-3 py-2 text-xs outline-none"
+                />
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

@@ -1,14 +1,18 @@
 import PocketBase from '../frontend/node_modules/pocketbase/dist/pocketbase.es.mjs'
 
-const pb = new PocketBase('http://localhost:8090')
+const pbUrl = process.env.PB_URL || process.env.NEXT_PUBLIC_POCKETBASE_URL || 'http://localhost:8090'
+const pbAdminEmail = process.env.PB_ADMIN_EMAIL || 'admin@vibemacros.local'
+const pbAdminPassword = process.env.PB_ADMIN_PASSWORD || 'AdminPass123!'
+
+const pb = new PocketBase(pbUrl)
 
 async function init() {
-  console.log('Authenticating as admin...')
+  console.log(`Authenticating as admin against ${pbUrl}...`)
   try {
-    await pb.collection('_superusers').authWithPassword('admin@vibemacros.local', 'AdminPass123!')
+    await pb.collection('_superusers').authWithPassword(pbAdminEmail, pbAdminPassword)
   } catch (err) {
     try {
-      await pb.admins.authWithPassword('admin@vibemacros.local', 'AdminPass123!')
+      await pb.admins.authWithPassword(pbAdminEmail, pbAdminPassword)
     } catch (e) {
       console.error('Failed to auth as admin:', e.message)
       process.exit(1)
@@ -46,18 +50,44 @@ async function init() {
     console.log('Users collection already up to date.')
   }
 
-  // Helper to ensure collection exists and rules are up to date
+  // Helper to ensure collection exists and rules/required constraints are up to date
+  const relaxableRequiredFields = new Set(['calories_per_100g', 'protein_per_100g', 'calories', 'protein_g', 'is_training'])
   async function ensureCollection(name, schemaDef) {
     try {
       const existing = await pb.collections.getOne(name)
       console.log(`Collection ${name} exists. Checking/updating rules...`)
-      await pb.collections.update(name, {
+      const updatePayload = {
         listRule: schemaDef.listRule,
         viewRule: schemaDef.viewRule,
         createRule: schemaDef.createRule,
         updateRule: schemaDef.updateRule,
         deleteRule: schemaDef.deleteRule,
-      })
+      }
+      const existingFields = existing.fields || existing.schema
+      if (Array.isArray(existingFields) && Array.isArray(schemaDef.fields)) {
+        const desiredOptional = new Set(
+          schemaDef.fields
+            .filter((f) => relaxableRequiredFields.has(f.name) && f.required === false)
+            .map((f) => f.name)
+        )
+        let relaxedCount = 0
+        const nextFields = existingFields.map((f) => {
+          if (desiredOptional.has(f.name) && f.required === true) {
+            relaxedCount++
+            return { ...f, required: false }
+          }
+          return f
+        })
+        if (relaxedCount > 0) {
+          if (existing.fields) {
+            updatePayload.fields = nextFields
+          } else {
+            updatePayload.schema = nextFields
+          }
+          console.log(`Relaxing required=false on ${relaxedCount} field(s) in ${name}.`)
+        }
+      }
+      await pb.collections.update(name, updatePayload)
       return existing
     } catch {
       console.log(`Creating collection ${name}...`)
@@ -112,8 +142,8 @@ async function init() {
       { name: 'created_by', type: 'relation', collectionId: usersCol.id, maxSelect: 1, required: true },
       { name: 'name', type: 'text', required: true },
       { name: 'brand', type: 'text', required: false },
-      { name: 'calories_per_100g', type: 'number', required: true },
-      { name: 'protein_per_100g', type: 'number', required: true },
+      { name: 'calories_per_100g', type: 'number', required: false },
+      { name: 'protein_per_100g', type: 'number', required: false },
       { name: 'carbs_per_100g', type: 'number', required: false },
       { name: 'fat_per_100g', type: 'number', required: false },
       { name: 'fibre_per_100g', type: 'number', required: false },
@@ -138,8 +168,8 @@ async function init() {
       { name: 'date', type: 'date', required: true },
       { name: 'meal_slot', type: 'select', values: ['breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout'], maxSelect: 1, required: true },
       { name: 'amount_g', type: 'number', required: true },
-      { name: 'calories', type: 'number', required: true },
-      { name: 'protein_g', type: 'number', required: true },
+      { name: 'calories', type: 'number', required: false },
+      { name: 'protein_g', type: 'number', required: false },
       { name: 'carbs_g', type: 'number', required: false },
       { name: 'fat_g', type: 'number', required: false },
       { name: 'quick_add_name', type: 'text', required: false },
@@ -181,7 +211,7 @@ async function init() {
       { name: 'user', type: 'relation', collectionId: usersCol.id, maxSelect: 1, required: true },
       { name: 'phase', type: 'relation', collectionId: phasesCol.id, maxSelect: 1, required: false },
       { name: 'date', type: 'date', required: true },
-      { name: 'is_training', type: 'bool', required: true },
+      { name: 'is_training', type: 'bool', required: false },
     ]
   })
 

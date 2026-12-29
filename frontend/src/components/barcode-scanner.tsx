@@ -2,6 +2,12 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react'
 import type { Html5Qrcode } from 'html5-qrcode'
+import {
+  hasFocusCapability,
+  applyContinuousFocus,
+  triggerTapRefocus,
+  type FocusTrackLike,
+} from '@/lib/camera-focus'
 
 interface BarcodeScannerProps {
   onScan: (barcode: string) => void
@@ -20,24 +26,52 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
   const [torchOn, setTorchOn] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
   const [focusRing, setFocusRing] = useState<{ xPct: number; yPct: number; key: number } | null>(null)
+  const [focusSupported, setFocusSupported] = useState<boolean | null>(null)
+  const [focusHint, setFocusHint] = useState<string | null>(null)
 
   const scannerRef = useRef<Html5Qrcode | null>(null)
   const activeStreamRef = useRef<MediaStream | null>(null)
   const activeTrackRef = useRef<MediaStreamTrack | null>(null)
   const focusRingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const focusHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const focusSeqRef = useRef(0)
   const scannedProcessedRef = useRef(false)
   const containerId = 'vibe-barcode-scanner-view'
 
   const clearTimers = useCallback(() => {
+    focusSeqRef.current += 1
     if (focusRingTimerRef.current) {
       clearTimeout(focusRingTimerRef.current)
       focusRingTimerRef.current = null
+    }
+    if (focusHintTimerRef.current) {
+      clearTimeout(focusHintTimerRef.current)
+      focusHintTimerRef.current = null
     }
     if (refocusTimerRef.current) {
       clearTimeout(refocusTimerRef.current)
       refocusTimerRef.current = null
     }
+  }, [])
+
+  const getLiveVideoTrack = useCallback((): MediaStreamTrack | null => {
+    const current = activeTrackRef.current
+    if (current && current.readyState === 'live') {
+      return current
+    }
+    if (typeof document !== 'undefined') {
+      const container = document.getElementById(containerId)
+      const video = container?.querySelector('video') as HTMLVideoElement | null
+      const stream = video?.srcObject as MediaStream | null
+      const liveTrack = stream?.getVideoTracks?.()[0] ?? null
+      if (liveTrack && liveTrack.readyState === 'live') {
+        activeStreamRef.current = stream
+        activeTrackRef.current = liveTrack
+        return liveTrack
+      }
+    }
+    return current ?? null
   }, [])
 
   const stopAllVideoTracks = useCallback(() => {
@@ -134,17 +168,7 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
   )
 
   const applyContinuousAutofocus = useCallback(async (track: MediaStreamTrack | null) => {
-    if (!track) return
-    try {
-      const caps = typeof track.getCapabilities === 'function' ? (track.getCapabilities() as any) : null
-      if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
-        await track.applyConstraints({
-          advanced: [{ focusMode: 'continuous' } as any],
-        })
-      }
-    } catch {
-      // Device/WebView does not support continuous focus constraints
-    }
+    await applyContinuousFocus(track as FocusTrackLike | null)
   }, [])
 
   useEffect(() => {
@@ -236,6 +260,9 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
           activeTrackRef.current = track
 
           await applyContinuousAutofocus(track)
+          if (mounted) {
+            setFocusSupported(hasFocusCapability(track as FocusTrackLike | null))
+          }
 
           // Check torch capability
           try {
@@ -296,26 +323,37 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
     const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
 
-    setFocusRing({ xPct: x * 100, yPct: y * 100, key: Date.now() })
-    if (focusRingTimerRef.current) clearTimeout(focusRingTimerRef.current)
-    focusRingTimerRef.current = setTimeout(() => setFocusRing(null), 700)
-
-    const track = activeTrackRef.current
-    if (!track) return
-
-    try {
-      await track.applyConstraints({
-        advanced: [{ focusMode: 'single-shot', pointsOfInterest: [{ x, y }] } as any],
-      })
-    } catch {
-      // Fallback when pointsOfInterest / single-shot is unsupported
-      await applyContinuousAutofocus(track)
+    const seq = ++focusSeqRef.current
+    if (refocusTimerRef.current) {
+      clearTimeout(refocusTimerRef.current)
+      refocusTimerRef.current = null
     }
 
-    if (refocusTimerRef.current) clearTimeout(refocusTimerRef.current)
-    refocusTimerRef.current = setTimeout(() => {
-      applyContinuousAutofocus(activeTrackRef.current)
-    }, 800)
+    const track = getLiveVideoTrack()
+    const result = await triggerTapRefocus(
+      track as FocusTrackLike | null,
+      { x, y },
+      (fn, delayMs) => {
+        if (focusSeqRef.current !== seq) return
+        refocusTimerRef.current = setTimeout(() => {
+          if (focusSeqRef.current === seq) fn()
+        }, delayMs)
+      }
+    )
+
+    if (focusSeqRef.current !== seq) return
+
+    if (result.focused) {
+      setFocusHint(null)
+      setFocusRing({ xPct: x * 100, yPct: y * 100, key: Date.now() })
+      if (focusRingTimerRef.current) clearTimeout(focusRingTimerRef.current)
+      focusRingTimerRef.current = setTimeout(() => setFocusRing(null), 700)
+    } else {
+      setFocusRing(null)
+      setFocusHint('Autofocus managed by camera')
+      if (focusHintTimerRef.current) clearTimeout(focusHintTimerRef.current)
+      focusHintTimerRef.current = setTimeout(() => setFocusHint(null), 1800)
+    }
   }
 
   const toggleTorch = async () => {
@@ -342,12 +380,16 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-black/95 text-white">
+    <div className="fixed inset-0 z-[100] flex flex-col bg-black/95 text-white">
       {/* Top Header */}
       <div className="flex items-center justify-between px-5 py-4 border-b border-neutral-800">
         <div>
           <h2 className="text-base font-bold text-white">Scan Barcode</h2>
-          <p className="text-xs text-neutral-400">Position barcode inside the frame · tap video to refocus</p>
+          <p className="text-xs text-neutral-400">
+            {focusSupported === false
+              ? 'Position barcode inside the frame'
+              : 'Position barcode inside the frame · tap video to refocus'}
+          </p>
         </div>
         <button
           type="button"
@@ -379,8 +421,20 @@ export function BarcodeScanner({ onScan, onClose, isLookingUp = false }: Barcode
                 top: `${focusRing.yPct}%`,
                 borderColor: 'var(--accent)',
               }}
-              className="pointer-events-none absolute w-14 h-14 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 animate-ping"
-            />
+              className="pointer-events-none absolute w-14 h-14 -translate-x-1/2 -translate-y-1/2 rounded-xl border-2 flex items-center justify-center animate-pulse"
+            >
+              <div
+                style={{ backgroundColor: 'var(--accent)' }}
+                className="w-1.5 h-1.5 rounded-full"
+              />
+            </div>
+          )}
+
+          {/* Subtle hint when WebView track lacks controllable focusMode */}
+          {focusHint && (
+            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/75 border border-neutral-700 text-[11px] text-neutral-200 whitespace-nowrap">
+              {focusHint}
+            </div>
           )}
         </div>
 

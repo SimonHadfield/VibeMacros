@@ -87,11 +87,9 @@ export function BottomNav() {
   return (
     <nav
       style={{
-        backgroundColor: 'var(--bg-secondary)',
-        borderTop: '1px solid var(--border)',
         paddingBottom: 'env(safe-area-inset-bottom, 0px)',
       }}
-      className="fixed bottom-0 inset-x-0 z-50"
+      className="vm-nav fixed bottom-0 inset-x-0 z-50"
     >
       <div className="max-w-lg mx-auto flex">
         {TABS.map(({ href, label, Icon, matchPrefix }) => {
